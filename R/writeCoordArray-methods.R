@@ -302,11 +302,14 @@ function(x, path, indexcols, datacol, grid, grid_suffix,
 #' partition directories do not collide with existing ones. Typically the
 #' total number of partition groups already written along \code{along} by
 #' previous calls. Defaults to \code{0L}.
-#' @param cluster_by Optional within-partition row ordering for the DuckDBArray
+#' @param cluster_by Optional within-partition row ordering. For the DuckDBArray
 #' fast path: a \code{\link[DuckDBDataFrame]{zorder}()} / \code{hilbert()} spec
 #' or a character vector of index columns (e.g. one dimension's index to cluster
 #' the COO on that axis, tightening its zonemaps so a range/point query on that
-#' axis prunes row groups). Columns refer to \code{indexcols} / \code{datacol}.
+#' axis prunes row groups). For any other array: a character vector of
+#' \code{indexcols} / \code{datacol} names, by which the stored entries of each
+#' cell of the grid are sorted (in that order, ties in the order that they had)
+#' before they are written. Columns refer to \code{indexcols} / \code{datacol}.
 #' Default \code{NULL} keeps the existing index ordering (output
 #' byte-identical). A faithful reorder only; the COO is order-agnostic on read.
 #' @param ... Additional arguments to pass to \code{arrow::write_dataset}.
@@ -401,6 +404,7 @@ function(x,
          along = NULL,
          offset = 0L,
          group_offset = 0L,
+         cluster_by = NULL,
          BPPARAM = getAutoBPPARAM(),
          ...)
 {
@@ -411,6 +415,7 @@ function(x,
     x <- prep$x
     indexcols <- prep$indexcols
     datacol <- prep$datacol
+    .checkClusterBy(cluster_by, c(indexcols, datacol))
     schema <- prep$schema
     along <- prep$along
     offset <- prep$offset
@@ -420,10 +425,12 @@ function(x,
 
     if (length(grid) == 1L) {
         .writeCoordArray(x, path = path, indexcols = indexcols,
-                         datacol = datacol, schema = schema, ...)
+                         datacol = datacol, schema = schema,
+                         cluster_by = cluster_by, ...)
     } else {
         blockApply(x, FUN = .writeCellFUN,
                    path = path,
+                   cluster_by = cluster_by,
                    indexcols = indexcols,
                    datacol = datacol,
                    schema = schema,

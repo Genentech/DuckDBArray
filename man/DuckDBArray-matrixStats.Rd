@@ -16,6 +16,7 @@
 \alias{colSds,DuckDBArray-method}
 \alias{rowVars,DuckDBArray-method}
 \alias{colVars,DuckDBArray-method}
+\alias{Summary,DuckDBArray-method}
 \title{DuckDBArray row / column summarization methods}
 \value{
 Method return types are documented in the sections above.
@@ -92,6 +93,20 @@ In the code snippets below, \code{x} is a DuckDBArray object:
     Calculates the column variances of \code{x}.
   }
 }
+}
+
+\section{Summary Methods}{
+
+\code{sum(x)}, \code{min(x)}, \code{max(x)}, \code{range(x)}, \code{any(x)}
+and \code{all(x)} of a DuckDBArray are computed in DuckDB, from the row or
+column summaries above, so the array is not read into memory and the values
+that the array does not store (its \code{fill}) are counted as they are by
+base R. Further arguments are combined with the result, as in base R
+(\code{max(x, 100)}), and \code{na.rm} is as in base R. \code{any} and
+\code{all} are for an array of logicals. \code{prod(x)} is not available for a
+DuckDBArray and is an error, since a product of many values is not computed
+without loss in the same way: use \code{prod(as.matrix(x))} for an array that
+fits in memory.
 }
 
 \examples{

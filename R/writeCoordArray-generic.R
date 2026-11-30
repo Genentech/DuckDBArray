@@ -35,11 +35,43 @@ function(x, path, indexcols, datacol, grid_suffix, schema, along, offset,
 # of a multi-cell write and every successive append share an identical
 # schema.
 .writeCoordArray <-
-function(x, path, indexcols, datacol, schema, along = NULL, offset = 0L, ...)
+function(x, path, indexcols, datacol, schema, along = NULL, offset = 0L,
+         cluster_by = NULL, ...)
 {
     coords_df <- .extractSparseCoordinates(x, indexcols, datacol, along, offset)
+    coords_df <- .orderCoordinates(coords_df, cluster_by)
     .writeArrowDataset(coords_df, path, indexcols, datacol, schema, ...)
     invisible(NULL)
+}
+
+# 'cluster_by' names columns of the write, and has to be a character vector of
+# them: the fast path of a DuckDBArray takes a specification of an order as well,
+# and a specification here would be sorted by nothing and not said.
+.checkClusterBy <- function(cluster_by, columns) {
+    if (is.null(cluster_by)) {
+        return(invisible(NULL))
+    }
+    if (!is.character(cluster_by) || anyNA(cluster_by) || !length(cluster_by)) {
+        stop("'cluster_by' must be NULL or a character vector of column names of the ",
+             "write for an array that is not a DuckDBArray", call. = FALSE)
+    }
+    bad <- setdiff(cluster_by, columns)
+    if (length(bad)) {
+        stop("'cluster_by' names columns that the write does not have: ",
+             paste(sprintf("'%s'", bad), collapse = ", "), ". The columns are ",
+             paste(sprintf("'%s'", columns), collapse = ", "), call. = FALSE)
+    }
+    invisible(cluster_by)
+}
+
+# The stored entries sorted by the columns of 'cluster_by' (first, to last), and
+# in the order that they had among those that are equal.
+.orderCoordinates <- function(coords_df, cluster_by) {
+    if (is.null(cluster_by) || length(coords_df[[1L]]) < 2L) {
+        return(coords_df)
+    }
+    ord <- do.call(order, unname(coords_df[cluster_by]))
+    lapply(coords_df, function(col) col[ord])
 }
 
 # Extract sparse coordinates from array-like object and build a data frame
@@ -108,12 +140,12 @@ function(coords_df, path, indexcols, datacol, schema, ...)
 # Write an empty coord-format parquet file (preserves the schema) at
 # path/part-0.parquet. Refuses to overwrite an existing file.
 #' @importFrom arrow write_parquet
-#' @importFrom DuckDBDataFrame resolveParquetCompression
+#' @importFrom DuckDBDataFrame parquetPartPath resolveParquetCompression
 .writeEmptyParquet <- function(lst, path, ...) {
     if (!dir.exists(path)) {
         dir.create(path, recursive = TRUE)
     }
-    target <- file.path(path, "part-0.parquet")
+    target <- parquetPartPath(path, 0L)
     if (file.exists(target)) {
         stop("target file already exists: ", target,
              " (refusing to overwrite)")
@@ -162,6 +194,15 @@ function(coords_df, path, indexcols, datacol, schema, ...)
                  write_statistics = TRUE, ...)
     if (!"existing_data_behavior" %in% names(args)) {
         args$existing_data_behavior <- "error"
+    }
+    # Without this arrow splits the rows into row groups in the order that its
+    # threads finish them, so two writes of the same array give different files,
+    # the row groups overlap on both keys and nothing is skipped when the file is
+    # read. In the order of the rows, the row groups are the sizes that are asked
+    # for and they cover separate ranges of the sort key.
+    if (!"preserve_order" %in% names(args) &&
+        "preserve_order" %in% names(formals(write_dataset))) {
+        args$preserve_order <- TRUE
     }
     do.call(write_dataset, args)
 }
