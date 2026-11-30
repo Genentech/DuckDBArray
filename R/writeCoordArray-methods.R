@@ -233,7 +233,13 @@ function(x, path, indexcols, datacol, grid, grid_suffix,
 #' \code{arrow::float64()}). When \code{NULL} and \code{append = FALSE}, the
 #' \code{ANY} method infers the type from the data: the narrowest type
 #' capable of representing the range of non-zero values if they are all
-#' integer-valued, and otherwise \code{double}. The \code{DuckDBArray}
+#' whole numbers, and otherwise \code{double}. A logical array is written as
+#' \code{bool}. \code{NaN}, \code{Inf} and \code{-Inf} are not whole numbers,
+#' so an array that has one is written as \code{double}, and \code{NA} is
+#' missing in any type. A value is never changed to fit the type: values that the
+#' type cannot hold as they are (a fraction or \code{NaN} in an integer type, or a
+#' number out of its range) stop the write with an error, which for an append
+#' says that the type of the existing dataset is too narrow. The \code{DuckDBArray}
 #' method does not materialize values to compute this range; it instead
 #' takes the value column's existing declared type from \code{x}'s backing
 #' table as-is (e.g. a column declared \code{DOUBLE} writes \code{double}

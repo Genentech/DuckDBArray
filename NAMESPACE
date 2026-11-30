@@ -153,7 +153,8 @@ importFrom(MatrixGenerics,
 importFrom(S4Arrays,
   extract_array,
   is_sparse,
-  mapToGrid
+  mapToGrid,
+  type
 )
 importFrom(S4Vectors,
   classNameForDisplay,

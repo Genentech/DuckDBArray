@@ -66,6 +66,20 @@ function(x, indexcols, datacol, along = NULL, offset = 0L)
     lst
 }
 
+#' @importFrom arrow Array
+.castValues <- function(vals, arrowtype, datacol) {
+    tryCatch(
+        Array$create(vals)$cast(arrowtype),
+        error = function(e) {
+            stop(sprintf(paste0("the values of '%s' cannot be stored as %s ",
+                                "without changing them: %s. Use a wider type, as ",
+                                "arrowtype = arrow::float64()."),
+                         datacol, arrowtype$ToString(),
+                         sub("^Invalid: ", "", conditionMessage(e))),
+                 call. = FALSE)
+        })
+}
+
 # Write coordinate data frame to Arrow/Parquet with type coercion and
 # routing to either empty or non-empty write path.
 #' @importFrom arrow Array
@@ -78,7 +92,7 @@ function(coords_df, path, indexcols, datacol, schema, ...)
         coords_df[[j]] <- Array$create(coords_df[[j]], type = idxtypes[[j]])
     }
     if (!is.null(arrowtype)) {
-        coords_df[[datacol]] <- Array$create(coords_df[[datacol]], type = arrowtype)
+        coords_df[[datacol]] <- .castValues(coords_df[[datacol]], arrowtype, datacol)
     }
 
     class(coords_df) <- "data.frame"
