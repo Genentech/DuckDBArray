@@ -1,3 +1,43 @@
+# DuckDBArray 1.0.3
+
+## Bug fixes
+
+- `sum()`, `min()`, `max()`, `range()`, `any()` and `all()` of a `DuckDBArray`
+  returned the value for an array with nothing in it: `sum(x)` was 0, `max(x)`
+  was `-Inf`, `min(x)` was `Inf` and `range(x)` was `Inf, -Inf`, with no message,
+  for a matrix whose sum is 74. DelayedArray reduces them block by block and the
+  blocks of a DuckDBArray came back empty. They are computed in DuckDB, from the
+  summaries of the margins, so the array is not read into memory and the values
+  that the array does not store are counted as base R counts the zeros of a
+  sparse array. `na.rm` is as in base R, further arguments are combined with the
+  result (`max(x, 100)`), the sum of an integer array is an integer when it
+  fits, and `any()` and `all()` are for an array of logicals. `prod()` of a
+  `DuckDBArray` is an error that says so, where it had returned 1.
+- `colCounts()` and `rowCounts()` of an array with `na.rm = TRUE` were `NA` for
+  a column or row whose only stored value was an `NA`: DuckDB gives `NULL` for
+  `countif()` of a group of `NULL`s and not 0. The count is 0 and the fill
+  is counted as before.
+- An array that is not a `DuckDBArray` was written with the row groups in the
+  order in which arrow's threads finished them, so two writes of one array gave
+  two files, the row groups held ranges of the index that overlapped, and no row
+  group could be skipped on a read. The rows are written in order, so the files
+  are the same from one write to the next and the row groups cover separate
+  ranges of the sort key.
+
+## New features
+
+- `writeCoordArray()` takes `cluster_by` for an array that is not a
+  `DuckDBArray`: a character vector of the names of the index and value columns,
+  by which the stored entries of each cell of the grid are sorted before they
+  are written. It was only for a `DuckDBArray`, and for any other array it was
+  passed to arrow, which stopped on it. A name that is not a column of the write
+  is an error that lists the columns.
+
+## Changes
+
+- The part file of an array that is written in one file is named by
+  `parquetPartPath()`, as every other writer of the suite names its parts.
+
 # DuckDBArray 1.0.2
 
 ## Bug fixes

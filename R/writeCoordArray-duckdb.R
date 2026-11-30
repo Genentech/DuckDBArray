@@ -141,6 +141,7 @@ function(tbl, indexcols, datacol, target_path, where_clause = NULL,
 ### Single-file DuckDB write
 #' @importFrom DBI dbExecute
 #' @importFrom DuckDBArray dbconn tblconn
+#' @importFrom DuckDBDataFrame parquetPartPath
 .writeDuckDBArraySingle <-
 function(x, path, indexcols, datacol, arrowtype, cluster_by = NULL, ...)
 {
@@ -151,7 +152,7 @@ function(x, path, indexcols, datacol, arrowtype, cluster_by = NULL, ...)
     keycols <- seed@table@keycols
 
     dir.create(path, recursive = TRUE, showWarnings = FALSE)
-    target <- file.path(path, "part-0.parquet")
+    target <- parquetPartPath(path, 0L)
 
     # Create index mappings for remapping old keys to 1..N
     viewport_coords <- keycols

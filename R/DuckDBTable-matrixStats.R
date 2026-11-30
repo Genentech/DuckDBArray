@@ -226,16 +226,15 @@ function(x, value = TRUE, na.rm = FALSE, dims = 1, fill = 0,
     lst <- .marginSetup(x, dims = dims, margin = margin)
     keycols <- lst$keycols; groups <- lst$groups; along <- lst$along; k <- lst$k
     datacols <- .marginData(x, na.rm)
+    count_of <- function(y)
+        call("coalesce", call("countif", call("==", call("(", y), value)), 0L)
     if (value != fill) {
         aggr <- lapply(datacols, function(y)
-                       .na_rm_guard(call("countif", call("==", call("(", y), value)),
-                                    y, na.rm))
+                       .na_rm_guard(count_of(y), y, na.rm))
     } else {
         aggr <- lapply(datacols, function(y)
                        .na_rm_guard(
-                            call("+",
-                                 call("countif", call("==", call("(", y), value)),
-                                 call("(", call("-", k, call("n")))),
+                            call("+", count_of(y), call("(", call("-", k, call("n")))),
                             y, na.rm))
     }
     aggr <- setNames(aggr, names(datacols))

@@ -72,6 +72,18 @@
 #'   }
 #' }
 #'
+#' @section Summary Methods:
+#' \code{sum(x)}, \code{min(x)}, \code{max(x)}, \code{range(x)}, \code{any(x)}
+#' and \code{all(x)} of a DuckDBArray are computed in DuckDB, from the row or
+#' column summaries above, so the array is not read into memory and the values
+#' that the array does not store (its \code{fill}) are counted as they are by
+#' base R. Further arguments are combined with the result, as in base R
+#' (\code{max(x, 100)}), and \code{na.rm} is as in base R. \code{any} and
+#' \code{all} are for an array of logicals. \code{prod(x)} is not available for a
+#' DuckDBArray and is an error, since a product of many values is not computed
+#' without loss in the same way: use \code{prod(as.matrix(x))} for an array that
+#' fits in memory.
+#'
 #' @return
 #' Method return types are documented in the sections above.
 #'
@@ -91,6 +103,7 @@
 #' @aliases colSds,DuckDBArray-method
 #' @aliases rowVars,DuckDBArray-method
 #' @aliases colVars,DuckDBArray-method
+#' @aliases Summary,DuckDBArray-method
 #'
 #' @seealso
 #' \itemize{
@@ -232,4 +245,68 @@ setMethod("colVars", "DuckDBArray",
 function(x, na.rm = FALSE, dims = 1, ..., useNames = TRUE) {
     as.array(replaceSlots(x, seed = callGeneric(x@seed, na.rm = na.rm, dims = dims, ...),
                           check = FALSE), drop = TRUE)
+})
+
+### - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+### Summary group: sum, min, max, range, any, all
+###
+
+.summaryDims <- function(x) length(dim(x)) - 1L
+
+.sumLike <- function(res, x) {
+    if (type(x) %in% c("integer", "logical") && !is.na(res) && is.finite(res) &&
+        abs(res) <= .Machine$integer.max) {
+        as.integer(res)
+    } else {
+        res
+    }
+}
+
+.summarizeArray <- function(generic, x, na.rm) {
+    d <- .summaryDims(x)
+    n <- prod(as.numeric(dim(x)))
+    switch(generic,
+           sum = .sumLike(sum(colSums(x, na.rm = na.rm, dims = d)), x),
+           max = max(colMaxs(x, na.rm = na.rm, dims = d)),
+           min = min(colMins(x, na.rm = na.rm, dims = d)),
+           range = c(min(colMins(x, na.rm = na.rm, dims = d)),
+                     max(colMaxs(x, na.rm = na.rm, dims = d))),
+           any = , all = {
+               if (type(x) != "logical") {
+                   stop("'", generic, "' of a DuckDBArray needs an array of logicals, and this one is ",
+                        type(x), call. = FALSE)
+               }
+               n_true <- sum(colCounts(x, value = TRUE, na.rm = TRUE, dims = d))
+               n_false <- sum(colCounts(x, value = FALSE, na.rm = TRUE, dims = d))
+               n_na <- n - n_true - n_false
+               if (generic == "any") {
+                   if (n_true > 0) TRUE else if (n_na > 0 && !na.rm) NA else FALSE
+               } else {
+                   if (n_false > 0) FALSE else if (n_na > 0 && !na.rm) NA else TRUE
+               }
+           },
+           stop(generic, "() of a DuckDBArray is not available; use ", generic,
+                "(as.matrix(x)) for an array that fits in memory", call. = FALSE))
+}
+
+#' @export
+#' @importFrom MatrixGenerics colCounts colMaxs colMins colSums
+#' @importFrom S4Arrays type
+setMethod("Summary", "DuckDBArray", function(x, ..., na.rm = FALSE) {
+    if (!isTRUE(na.rm) && !isFALSE(na.rm)) {
+        stop("'na.rm' must be TRUE or FALSE")
+    }
+    dots <- list(...)
+    if (any(vapply(dots, is, NA, "DelayedArray"))) {
+        stop(.Generic, "() of a DuckDBArray and another array is not available; ",
+             "compute one in DuckDB and combine the results", call. = FALSE)
+    }
+    if (length(dim(x)) < 2L || prod(as.numeric(dim(x))) == 0L) {
+        return(do.call(.Generic, c(list(as.vector(x)), dots, na.rm = na.rm)))
+    }
+    res <- .summarizeArray(.Generic, x, na.rm)
+    if (length(dots)) {
+        res <- do.call(.Generic, c(list(res), dots, na.rm = na.rm))
+    }
+    res
 })

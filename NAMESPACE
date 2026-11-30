@@ -21,6 +21,7 @@ exportMethods("type<-")
 exportMethods(DelayedArray)
 exportMethods(Math)
 exportMethods(Ops)
+exportMethods(Summary)
 exportMethods(aperm)
 exportMethods(coerce)
 exportMethods(colCounts)
@@ -114,6 +115,7 @@ importFrom(DuckDBDataFrame,
   keynames,
   nkey,
   nkeydim,
+  parquetPartPath,
   quoteSQLColumns,
   reconcileParquetSchema,
   resolveParquetCompression,

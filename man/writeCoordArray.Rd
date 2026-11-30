@@ -35,6 +35,7 @@ writeCoordArray(
   along = NULL,
   offset = 0L,
   group_offset = 0L,
+  cluster_by = NULL,
   BPPARAM = getAutoBPPARAM(),
   ...
 )
@@ -161,20 +162,23 @@ into a populated \code{path} fails loudly instead of silently clobbering
 or merging existing data. Pass \code{existing_data_behavior = "delete_matching"}
 or similar to override.}
 
+\item{cluster_by}{Optional within-partition row ordering. For the DuckDBArray
+fast path: a \code{\link[DuckDBDataFrame]{zorder}()} / \code{hilbert()} spec
+or a character vector of index columns (e.g. one dimension's index to cluster
+the COO on that axis, tightening its zonemaps so a range/point query on that
+axis prunes row groups). For any other array: a character vector of
+\code{indexcols} / \code{datacol} names, by which the stored entries of each
+cell of the grid are sorted (in that order, ties in the order that they had)
+before they are written. Columns refer to \code{indexcols} / \code{datacol}.
+Default \code{NULL} keeps the existing index ordering (output
+byte-identical). A faithful reorder only; the COO is order-agnostic on read.}
+
 \item{BPPARAM}{A \link[BiocParallel]{BiocParallelParam} object to use for
 parallel processing when \code{grid} contains multiple cells (ANY method only).
 Defaults to \code{getAutoBPPARAM()}. Note: The \code{DuckDBArray} method
 does not support this parameter because DuckDB connections are not thread-safe
 for concurrent execution. The \code{DuckDBArray} method uses sequential
 execution and relies on DuckDB's internal parallelism for performance.}
-
-\item{cluster_by}{Optional within-partition row ordering for the DuckDBArray
-fast path: a \code{\link[DuckDBDataFrame]{zorder}()} / \code{hilbert()} spec
-or a character vector of index columns (e.g. one dimension's index to cluster
-the COO on that axis, tightening its zonemaps so a range/point query on that
-axis prunes row groups). Columns refer to \code{indexcols} / \code{datacol}.
-Default \code{NULL} keeps the existing index ordering (output
-byte-identical). A faithful reorder only; the COO is order-agnostic on read.}
 }
 \value{
 Called for its side effect of writing \code{x} to \code{path} as
