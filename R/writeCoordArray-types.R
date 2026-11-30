@@ -29,14 +29,27 @@
 }
 
 .isIntegerValued <- function(vals) {
-    is.integer(vals) ||
-        (is.numeric(vals) && all(vals == floor(vals), na.rm = TRUE))
+    if (is.logical(vals)) {
+        return(FALSE)
+    }
+    if (is.integer(vals)) {
+        return(TRUE)
+    }
+    if (!is.numeric(vals)) {
+        return(FALSE)
+    }
+    keep <- vals[!(is.na(vals) & !is.nan(vals))]
+    all(is.finite(keep)) && all(keep == floor(keep)) && all(abs(keep) < 2^63)
 }
 
 #' @importFrom DelayedArray blockApply
 #' @importFrom DuckDBDataFrame arrowIntType arrowTypeToName
+#' @importFrom S4Arrays type
 #' @importFrom SparseArray nzvals
 .inferValueTypeName <- function(x, grid, BPPARAM) {
+    if (identical(type(x), "logical")) {
+        return("bool")
+    }
     block_range <- function(block) {
         vals <- c(0L, nzvals(block))
         if (!.isIntegerValued(vals)) {

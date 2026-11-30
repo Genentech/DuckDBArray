@@ -1,3 +1,24 @@
+# DuckDBArray 1.0.2
+
+## Bug fixes
+
+- `writeCoordArray()` wrote `NaN` as 0, and the infinities and numbers as large
+  as 1e19 as the largest integer or as a missing value. The type of the value
+  column was taken to be an integer when every value was a whole number, and
+  `NaN` and `Inf` were taken to be whole numbers, and `Array$create(x, type =)`
+  does not check that the values are the same in the type. An array that has
+  `NaN`, `Inf` or `-Inf`, or a number that no integer holds, is written as
+  `double`. `NA` stays missing, and an integer or whole-number array keeps the
+  narrowest integer type.
+- A value is no longer changed to fit a type. When the type is given as
+  `arrowtype`, or is the type of the dataset that is appended to, and a value
+  does not fit, the write stops and says which values and how to widen the type.
+  An append of 1.5 to a dataset of `uint8` wrote 1, and of `NaN` wrote 0, with no
+  message. The check is made on the values of each cell of the grid.
+- A logical matrix, or an array of `NA` and logical values, is written as
+  `bool`. It failed with "Invalid: cannot convert", since `TRUE` and `FALSE`
+  were taken to be the whole numbers 1 and 0 of an integer column.
+
 # DuckDBArray 1.0.1
 
 ## Significant changes
