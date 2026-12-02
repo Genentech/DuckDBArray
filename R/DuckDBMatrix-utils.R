@@ -24,6 +24,28 @@
 #'   }
 #' }
 #'
+#' @section Options:
+#' \describe{
+#'   \item{\code{DuckDBArray.gram_pair_limit}:}{
+#'     A single number, default \code{5e8}. \code{crossprod(x)} and
+#'     \code{tcrossprod(x)} of a DuckDBMatrix join the matrix with itself, which
+#'     produces one row for each pair of entries that share a row (or column).
+#'     A call whose number of pairs is above the limit is refused before it
+#'     runs, because DuckDB would have to hold them in memory. Raise it with
+#'     \code{options(DuckDBArray.gram_pair_limit = ...)} when the machine has
+#'     room for them.
+#'   }
+#'   \item{\code{DuckDBDataFrame.max_cells}:}{
+#'     A single number, default \code{5e8}, read from DuckDBDataFrame. Turning a
+#'     DuckDBArray into an ordinary array (\code{as.matrix(x)},
+#'     \code{as.array(x)}) is refused when the array has more values than this,
+#'     whatever it stores, since a dense array is as large as its shape. Subset
+#'     the array, compute in DuckDB, or keep it sparse with
+#'     \code{as(x, "dgCMatrix")}. Blocks of a block-wise computation are far
+#'     below the limit and are not affected.
+#'   }
+#' }
+#'
 #' @return
 #' Method return types are documented in the sections above.
 #'

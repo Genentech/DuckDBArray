@@ -110,6 +110,36 @@ function(indexcols, datacol, grid, grid_suffix)
     invisible(NULL)
 }
 
+#' @importFrom dplyr collect summarize
+#' @importFrom DuckDBDataFrame DuckDBTable tblconn
+.checkAppendOffset <- function(path, indexcols, along, offset) {
+    col <- indexcols[[along]]
+    mx <- tryCatch(
+        collect(summarize(tblconn(DuckDBTable(path), select = FALSE),
+                          mx = max(!!as.name(col), na.rm = TRUE)))[["mx"]],
+        error = function(e) NULL)
+    if (is.null(mx) || length(mx) != 1L || is.na(mx)) {
+        return(invisible(NULL))
+    }
+    mx <- as.numeric(mx)
+    if (offset < mx) {
+        stop(structure(
+            class = c("duckdbarray_append_error", "error", "condition"),
+            list(message = sprintf(
+                paste0("'offset' is %s, but the dataset at '%s' already has entries up to ",
+                       "coordinate %s of '%s'. The slab would start at %s and write ",
+                       "coordinates that are already there a second time. 'offset' is the ",
+                       "number of coordinates along '%s' that are already written, so use ",
+                       "%s or more."),
+                format(offset, scientific = FALSE), path,
+                format(mx, scientific = FALSE), col,
+                format(offset + 1, scientific = FALSE), col,
+                format(mx, scientific = FALSE)),
+                call = NULL)))
+    }
+    invisible(NULL)
+}
+
 # Shared preamble for writeCoordArray methods: unique column names,
 # append validation, max_dim validation, and CoordSchema preparation.
 .setupCoordWrite <-
@@ -147,6 +177,7 @@ function(x, path, indexcols, datacol, grid, grid_suffix,
         checkHiveAppendPartitions(path = path, indexcols = indexcols,
                                   grid_suffix = grid_suffix, grid = grid,
                                   along = along, group_offset = group_offset)
+        .checkAppendOffset(path, indexcols, along, offset)
     }
 
     list(x = x,
