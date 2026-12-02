@@ -1,3 +1,25 @@
+DuckDBArray 1.1.4
+
+## Bug fixes
+
+- `writeCoordArray(append = TRUE)` and the DuckDBArray write path refuse an
+  `offset` that is below the last coordinate already written along `along`. The
+  slab was written a second time over coordinates that were there, with no
+  message (16 distinct coordinates came back as 24 rows). The error has class
+  `duckdbarray_append_error` and says what `offset` to use. A correct offset
+  is never refused.
+- Turning a `DuckDBArray` into an ordinary array (`as.matrix()`, `as.array()`)
+  honors `options(DuckDBDataFrame.max_cells)`, as collecting a `DuckDBDataFrame`
+  does. A request for more values than the limit is refused before anything is
+  allocated, whatever the array stores (class `duckdbarray_too_large` when
+  `extract_array()` is called directly; `as.matrix()` shows the message). The
+  blocks of a block-wise computation are far below the limit.
+
+## Documentation
+
+- `?DuckDBMatrix-utils` has an Options section for `DuckDBArray.gram_pair_limit`
+  and `DuckDBDataFrame.max_cells`.
+
 # DuckDBArray 1.1.3
 
 ## Bug fixes

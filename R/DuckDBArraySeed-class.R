@@ -272,6 +272,31 @@ setReplaceMethod("dimnames", "DuckDBArraySeed", function(x, value) {
     x
 })
 
+.checkDenseSize <- function(dims) {
+    limit <- getOption("DuckDBDataFrame.max_cells", 5e8)
+    if (!is.numeric(limit) || length(limit) != 1L || is.na(limit)) {
+        stop("option 'DuckDBDataFrame.max_cells' must be a single number")
+    }
+    n <- prod(as.numeric(dims))
+    if (n > limit) {
+        stop(structure(
+            class = c("duckdbarray_too_large", "duckdbdataframe_too_large",
+                      "duckdbdataframe_error", "error", "condition"),
+            list(message = sprintf(
+                paste0("a dense array of %s values (%s) would be about %.1f GB in memory, and ",
+                       "the limit is %s values. Subset the array, compute in DuckDB (colSums() ",
+                       "and the other summaries of the margins), keep it sparse with ",
+                       "as(x, \"dgCMatrix\"), or raise the limit with ",
+                       "options(DuckDBDataFrame.max_cells = ...)."),
+                format(n, big.mark = ",", scientific = FALSE),
+                paste(format(dims, big.mark = ",", scientific = FALSE, trim = TRUE), collapse = " x "),
+                n * 8 / 2^30,
+                format(limit, big.mark = ",", scientific = FALSE)),
+                call = NULL)))
+    }
+    invisible(dims)
+}
+
 #' @importFrom DuckDBDataFrame nkey keynames
 .extract_array_index <- function(x, index) {
     if (!is.list(index)) {
@@ -381,6 +406,7 @@ setReplaceMethod("dimnames", "DuckDBArraySeed", function(x, value) {
 setMethod("extract_array", "DuckDBArraySeed", function(x, index) {
     index <- .extract_array_index(x, index)
     dimnames <- lapply(index, function(y) names(y) %||% y)
+    .checkDenseSize(lengths(index, use.names = FALSE))
 
     # Initialize output array
     output <- array(x@fill, dim = lengths(index, use.names = FALSE))
