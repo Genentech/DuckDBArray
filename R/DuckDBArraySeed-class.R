@@ -272,11 +272,9 @@ setReplaceMethod("dimnames", "DuckDBArraySeed", function(x, value) {
     x
 })
 
+#' @importFrom DuckDBDataFrame maxValues
 .checkDenseSize <- function(dims) {
-    limit <- getOption("DuckDBDataFrame.max_cells", 5e8)
-    if (!is.numeric(limit) || length(limit) != 1L || is.na(limit)) {
-        stop("option 'DuckDBDataFrame.max_cells' must be a single number")
-    }
+    limit <- maxValues()
     n <- prod(as.numeric(dims))
     if (n > limit) {
         stop(structure(
@@ -287,7 +285,7 @@ setReplaceMethod("dimnames", "DuckDBArraySeed", function(x, value) {
                        "the limit is %s values. Subset the array, compute in DuckDB (colSums() ",
                        "and the other summaries of the margins), keep it sparse with ",
                        "as(x, \"dgCMatrix\"), or raise the limit with ",
-                       "options(DuckDBDataFrame.max_cells = ...)."),
+                       "options(DuckDBDataFrame.max_values = ...)."),
                 format(n, big.mark = ",", scientific = FALSE),
                 paste(format(dims, big.mark = ",", scientific = FALSE, trim = TRUE), collapse = " x "),
                 n * 8 / 2^30,

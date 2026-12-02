@@ -1,4 +1,15 @@
-DuckDBArray 1.1.4
+# DuckDBArray 1.1.5
+
+## Renamed
+
+- The limit on turning an array into an ordinary array is read with
+  `DuckDBDataFrame::maxValues()`, and the option is
+  `options(DuckDBDataFrame.max_values)`, which was `DuckDBDataFrame.max_cells`
+  in 1.1.4. The old name is not read, and there is no alias. Without the option the
+  limit is a quarter of the memory that the session can use, as a number of
+  doubles, and not a fixed 5e8, as in DuckDBDataFrame.
+
+# DuckDBArray 1.1.4
 
 ## Bug fixes
 
