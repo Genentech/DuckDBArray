@@ -1,5 +1,5 @@
 # An append whose offset overlaps what is written, and a dense array that is
-# larger than DuckDBDataFrame.max_cells.
+# larger than DuckDBDataFrame.max_values.
 
 .openCoord <- function(path, dims) {
     DuckDBMatrix(path, datacol = "value",
@@ -32,18 +32,18 @@ test_that("an append whose offset overlaps the written coordinates is refused", 
     expect_equal(unname(as.matrix(x)), unname(state.x77))
 })
 
-test_that("a dense array larger than DuckDBDataFrame.max_cells is refused before it is built", {
+test_that("a dense array larger than DuckDBDataFrame.max_values is refused before it is built", {
     path <- tempfile()
     on.exit(unlink(path, recursive = TRUE))
     m <- matrix(as.numeric(seq_len(3000)), 50L, 60L)
     writeCoordArray(m, path, grid = RegularArrayGrid(dim(m), c(25L, 30L)))
     x <- .openCoord(path, dim(m))
 
-    old <- options(DuckDBDataFrame.max_cells = 100)
+    old <- options(DuckDBDataFrame.max_values = 100)
     on.exit(options(old), add = TRUE)
     # as.matrix() reaches the guard while R selects a method for drop(), which
     # re-wraps the error as a plain one, so the message is what survives there
-    expect_error(as.matrix(x), "3,000 values.*max_cells")
+    expect_error(as.matrix(x), "3,000 values.*max_values")
     expect_error(as.array(x), "3,000 values")
     # the class is on the error of extract_array() itself
     idx <- list(seq_len(50L), seq_len(60L))
@@ -54,6 +54,6 @@ test_that("a dense array larger than DuckDBDataFrame.max_cells is refused before
     expect_equal(sum(x), sum(m))
     expect_equal(as.vector(colSums(x)), as.vector(colSums(m)))
 
-    options(DuckDBDataFrame.max_cells = 5e8)
+    options(DuckDBDataFrame.max_values = 5e8)
     expect_equal(unname(as.matrix(x)), m)
 })

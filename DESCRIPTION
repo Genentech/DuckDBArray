@@ -1,6 +1,6 @@
 Package: DuckDBArray
-Version: 1.0.4
-Date: 2026-12-01
+Version: 1.0.5
+Date: 2026-12-02
 Title: DuckDB-Backed DelayedArray Implementation
 Description:
     Provides DuckDB-backed implementations of DelayedArray and DelayedMatrix

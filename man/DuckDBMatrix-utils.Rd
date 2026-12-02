@@ -52,8 +52,9 @@ is an ordinary matrix or vector:
     \code{options(DuckDBArray.gram_pair_limit = ...)} when the machine has
     room for them.
   }
-  \item{\code{DuckDBDataFrame.max_cells}:}{
-    A single number, default \code{5e8}, read from DuckDBDataFrame. Turning a
+  \item{\code{DuckDBDataFrame.max_values}:}{
+    A single number, read from DuckDBDataFrame (see
+    \code{\link[DuckDBDataFrame]{maxValues}} for its default). Turning a
     DuckDBArray into an ordinary array (\code{as.matrix(x)},
     \code{as.array(x)}) is refused when the array has more values than this,
     whatever it stores, since a dense array is as large as its shape. Subset
