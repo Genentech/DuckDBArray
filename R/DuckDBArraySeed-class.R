@@ -194,7 +194,7 @@ setMethod("dimtbls", "DuckDBArraySeed", function(x, drop = TRUE) {
 #' @export
 #' @importFrom DuckDBDataFrame dimtbls<-
 setReplaceMethod("dimtbls", "DuckDBArraySeed", function(x, value) {
-    callGeneric(x@table, value)
+    replaceSlots(x, table = callGeneric(x@table, value), check = FALSE)
 })
 
 #' @export

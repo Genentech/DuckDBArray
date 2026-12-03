@@ -1,3 +1,10 @@
+# DuckDBArray 1.0.6
+
+## Bug fixes
+
+- `dimtbls<-` on a `DuckDBArraySeed` and a `DuckDBArray` returns the object that
+  was given, with the new tables. It returned the underlying `DuckDBTable`.
+
 # DuckDBArray 1.0.5
 
 ## Renamed
