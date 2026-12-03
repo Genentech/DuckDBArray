@@ -278,6 +278,33 @@ test_that("matrix multiplication works for DuckDBMatrix", {
     checkDuckDBMatrix(object, expected)
 })
 
+test_that("matrix products keep a stored NA", {
+    m <- matrix(c(1, NA, 2, 4), 2, 2, byrow = TRUE,
+                dimnames = list(idx1 = c("r1", "r2"), idx2 = c("c1", "c2")))
+    df <- data.frame(idx1 = c("r1", "r1", "r2", "r2"),
+                     idx2 = c("c1", "c2", "c1", "c2"),
+                     value = c(1, NA, 2, 4))
+    tf <- tempfile(fileext = ".parquet")
+    arrow::write_parquet(df, tf)
+    x <- DuckDBMatrix(tf, datacol = "value",
+                      keycols = list(idx1 = c("r1", "r2"), idx2 = c("c1", "c2")))
+
+    expect_equal(as.vector(x %*% c(1, 1)), as.vector(m %*% c(1, 1)))
+    expect_equal(as.vector(c(1, 1) %*% x), as.vector(c(1, 1) %*% m))
+    expect_equal(as.matrix(crossprod(x)), crossprod(m), check.attributes = FALSE)
+    expect_equal(as.matrix(tcrossprod(x)), tcrossprod(m), check.attributes = FALSE)
+
+    # a cell that is not stored is still a zero when every factor is finite
+    m0 <- matrix(c(1, 0, 0, 2), 2, 2, byrow = TRUE,
+                 dimnames = list(idx1 = c("r1", "r2"), idx2 = c("c1", "c2")))
+    df0 <- data.frame(idx1 = c("r1", "r2"), idx2 = c("c1", "c2"), value = c(1, 2))
+    tf0 <- tempfile(fileext = ".parquet")
+    arrow::write_parquet(df0, tf0)
+    x0 <- DuckDBMatrix(tf0, datacol = "value",
+                       keycols = list(idx1 = c("r1", "r2"), idx2 = c("c1", "c2")))
+    expect_equal(as.vector(x0 %*% c(3, 4)), as.vector(m0 %*% c(3, 4)))
+})
+
 test_that("crossprod/tcrossprod self-join has an OOM size tripwire (LKT-59; R<->Python parity with scibis)", {
     pqmat <- DuckDBMatrix(state_path, datacol = "value", row = "index1", col = "index2")
     # Under the default safeguard a small matrix is well below the limit: no trip, a real result is returned.

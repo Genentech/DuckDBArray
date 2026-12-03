@@ -129,6 +129,16 @@ NULL
          col_keycol = keycols[[dim_idx[2L]]])
 }
 
+# SQL SUM skips NULL, so a stored NA would drop out of the product and a
+# number would come back. Base R keeps the NA: the sum is NULL when any
+# term is NULL, and a finite sum is unchanged.
+.sum_product <- function(expr) {
+    call("ifelse",
+         call("bool_or", call("is.na", expr)),
+         NA_real_,
+         call("sum", expr, na.rm = TRUE))
+}
+
 #' @importFrom dplyr group_by left_join mutate summarize
 #' @importFrom stats setNames
 #' @importFrom DuckDBDataFrame dimtbls tblconn
@@ -154,7 +164,7 @@ NULL
     conn <- tblconn(table, select = FALSE)
     y_tbl <- .duckdb_matmult_copy(conn, y_df)
     product_expr <- call("*", call("(", datacol), as.name("y_value"))
-    sum_expr <- call("sum", product_expr, na.rm = TRUE)
+    sum_expr <- .sum_product(product_expr)
     aggr <- setNames(list(sum_expr), datacol_name)
     result_conn <- conn |>
         left_join(y_tbl, by = col_key) |>
@@ -204,7 +214,7 @@ NULL
     conn <- tblconn(table, select = FALSE)
     y_tbl <- .duckdb_matmult_copy(conn, y_df)
     product_expr <- call("*", as.name("y_value"), call("(", datacol))
-    sum_expr <- call("sum", product_expr, na.rm = TRUE)
+    sum_expr <- .sum_product(product_expr)
     aggr <- setNames(list(sum_expr), datacol_name)
     result_conn <- conn |>
         left_join(y_tbl, by = row_key) |>
@@ -298,8 +308,8 @@ NULL
                          c(b_row, col_key, "value_b"))
     conn_a <- select(conn, !!!select_a)
     conn_b <- select(conn, !!!select_b)
-    aggr <- setNames(list(call("sum", call("*", as.name("value_a"), as.name("value_b")),
-                               na.rm = TRUE)), datacol_name)
+    aggr <- setNames(list(.sum_product(call("*", as.name("value_a"), as.name("value_b")))),
+                     datacol_name)
     result_conn <- conn_a |>
         inner_join(conn_b, by = col_key) |>
         group_by(!!as.name(a_row), !!as.name(b_row)) |>
@@ -350,8 +360,8 @@ NULL
                          c(row_key, b_col, "value_b"))
     conn_a <- select(conn, !!!select_a)
     conn_b <- select(conn, !!!select_b)
-    aggr <- setNames(list(call("sum", call("*", as.name("value_a"), as.name("value_b")),
-                               na.rm = TRUE)), datacol_name)
+    aggr <- setNames(list(.sum_product(call("*", as.name("value_a"), as.name("value_b")))),
+                     datacol_name)
     result_conn <- conn_a |>
         inner_join(conn_b, by = row_key) |>
         group_by(!!as.name(a_col), !!as.name(b_col)) |>
