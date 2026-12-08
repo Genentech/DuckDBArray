@@ -278,6 +278,74 @@ test_that("matrix multiplication works for DuckDBMatrix", {
     checkDuckDBMatrix(object, expected)
 })
 
+test_that("matrix products keep a stored NA and a stored NaN", {
+    keys <- list(idx1 = c("r1", "r2"), idx2 = c("c1", "c2"))
+    make <- function(value) {
+        tf <- tempfile(fileext = ".parquet")
+        arrow::write_parquet(data.frame(idx1 = c("r1", "r1", "r2", "r2"),
+                                        idx2 = c("c1", "c2", "c1", "c2"),
+                                        value = value), tf)
+        list(x = DuckDBMatrix(tf, datacol = "value", keycols = keys),
+             m = matrix(value, 2, 2, byrow = TRUE, dimnames = keys),
+             path = tf)
+    }
+
+    na <- make(c(1, NA, 2, 4))
+    on.exit(unlink(na$path), add = TRUE)
+    expect_equal(as.vector(na$x %*% c(1, 1)), as.vector(na$m %*% c(1, 1)))
+    expect_equal(as.vector(c(1, 1) %*% na$x), as.vector(c(1, 1) %*% na$m))
+    expect_equal(as.matrix(crossprod(na$x)), crossprod(na$m), check.attributes = FALSE)
+    expect_equal(as.matrix(tcrossprod(na$x)), tcrossprod(na$m), check.attributes = FALSE)
+
+    # a missing value in the vector reaches the row that uses it
+    expect_equal(as.vector(na$x %*% c(NA, 1)), as.vector(na$m %*% c(NA, 1)))
+
+    # a row whose stored values are all NA
+    allna <- make(c(NA, NA, 2, 4))
+    on.exit(unlink(allna$path), add = TRUE)
+    expect_equal(as.vector(allna$x %*% c(1, 1)), as.vector(allna$m %*% c(1, 1)))
+
+    # a stored NaN is NaN, not NA and not a number
+    nan <- make(c(1, NaN, 2, 4))
+    on.exit(unlink(nan$path), add = TRUE)
+    got <- as.vector(nan$x %*% c(1, 1))
+    expect_true(is.nan(got[[1L]]))
+    expect_identical(got[[2L]], 6)
+
+    # a cell that is not stored is still a zero when every factor is finite
+    tf <- tempfile(fileext = ".parquet")
+    on.exit(unlink(tf), add = TRUE)
+    arrow::write_parquet(data.frame(idx1 = c("r1", "r2"), idx2 = c("c1", "c2"),
+                                    value = c(1, 2)), tf)
+    sparse <- DuckDBMatrix(tf, datacol = "value", keycols = keys)
+    expect_equal(as.vector(sparse %*% c(3, 4)), c(3, 8))
+    expect_equal(as.vector(c(3, 4) %*% sparse), c(3, 8))
+})
+
+test_that("a matrix whose keys are integers without labels can be realized", {
+    tf <- tempfile(fileext = ".parquet")
+    on.exit(unlink(tf))
+    arrow::write_parquet(data.frame(i = c(3L, 3L, 7L, 7L), j = c(10L, 20L, 10L, 20L),
+                                    value = c(1, 2, 3, 4)), tf)
+    object <- DuckDBMatrix(tf, datacol = "value", row = "i", col = "j")
+    expected <- matrix(c(1, 3, 2, 4), 2, 2, dimnames = list(i = c("3", "7"), j = c("10", "20")))
+    checkDuckDBMatrix(object, expected)
+    expect_equal(as.matrix(object[2L, , drop = FALSE]), expected[2L, , drop = FALSE])
+    expect_equal(as.matrix(object[, 2L, drop = FALSE]), expected[, 2L, drop = FALSE])
+    expect_equal(unname(as.vector(object[1L, ])), unname(expected[1L, ]))
+    expect_equal(as.vector(rowSums(object)), c(3, 7), ignore_attr = TRUE)
+})
+
+test_that("a key that is a large number is found by its text", {
+    tf <- tempfile(fileext = ".parquet")
+    on.exit(unlink(tf))
+    arrow::write_parquet(data.frame(i = c(100000, 200000, 200000), j = c(1L, 1L, 2L),
+                                    value = c(1, 2, 3)), tf)
+    object <- DuckDBMatrix(tf, datacol = "value", row = "i", col = "j")
+    got <- as.matrix(object)
+    expect_equal(unname(got), matrix(c(1, 2, 0, 3), 2, 2))
+})
+
 test_that("crossprod/tcrossprod self-join has an OOM size tripwire (LKT-59; R<->Python parity with scibis)", {
     pqmat <- DuckDBMatrix(state_path, datacol = "value", row = "index1", col = "index2")
     # Under the default safeguard a small matrix is well below the limit: no trip, a real result is returned.
