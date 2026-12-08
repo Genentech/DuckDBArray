@@ -1,3 +1,17 @@
+# DuckDBArray 1.0.7
+
+## Bug fixes
+
+- A matrix whose keys are integers without labels can be realized, as a
+  matrix, an array, a sparse matrix or a result of `rowSums()` and the other
+  margins, whatever the values of the keys. A key such as `3` or `7` was read
+  as a position and failed with "subscript contains out-of-bounds indices";
+  only keys 1 to n worked.
+- `%*%`, `crossprod()` and `tcrossprod()` return NA for a sum with a stored NA
+  in it, as base R and `dgCMatrix` do. The NA was dropped and a number
+  returned. A stored `NaN` gives `NaN`, and a cell that is not stored is still
+  zero.
+
 # DuckDBArray 1.0.6
 
 ## Bug fixes

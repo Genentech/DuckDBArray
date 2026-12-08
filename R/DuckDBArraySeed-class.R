@@ -331,6 +331,10 @@ setReplaceMethod("dimnames", "DuckDBArraySeed", function(x, value) {
     index
 }
 
+.indexDimnames <- function(index) {
+    lapply(index, function(y) names(y) %||% as.character(y))
+}
+
 .match_int <- function(x, table) {
     n <- length(table)
     if (is.integer(table) && table[1L] == 1L && table[n] == n &&
@@ -364,7 +368,7 @@ setReplaceMethod("dimnames", "DuckDBArraySeed", function(x, value) {
 # LAST one.
 .collectCOO <- function(x) {
     index <- .extract_array_index(x, vector("list", nkey(x@table)))
-    dimnames <- lapply(index, function(y) names(y) %||% y)
+    dimnames <- .indexDimnames(index)
     df <- as.data.frame(x@table[dimnames, ], optional = TRUE,
                         limit.rows = FALSE)
     ndim <- length(dimnames)
@@ -403,7 +407,7 @@ setReplaceMethod("dimnames", "DuckDBArraySeed", function(x, value) {
 #' @importFrom S4Arrays extract_array
 setMethod("extract_array", "DuckDBArraySeed", function(x, index) {
     index <- .extract_array_index(x, index)
-    dimnames <- lapply(index, function(y) names(y) %||% y)
+    dimnames <- .indexDimnames(index)
     .checkDenseSize(lengths(index, use.names = FALSE))
 
     # Initialize output array
@@ -452,7 +456,7 @@ setMethod("extract_sparse_array", "DuckDBArraySeed", function(x, index) {
     }
 
     index <- .extract_array_index(x, index)
-    dimnames <- lapply(index, function(y) names(y) %||% y)
+    dimnames <- .indexDimnames(index)
     table <- x@table[dimnames, ]
     df <- as.data.frame(table, optional = TRUE, limit.rows = FALSE)
     df[[1L]] <- .dropInteger64(df[[1L]]) # datacol is always column 1
