@@ -259,3 +259,58 @@ test_that("Special numeric functions work as expected for a DuckDBArraySeed", {
     checkDuckDBArraySeed(is.infinite(seed), is.infinite(as.array(seed)))
     checkDuckDBArraySeed(is.nan(seed), is.nan(as.array(seed)))
 })
+
+test_that("a dense array has its entries wherever its keys put them", {
+    m <- matrix(c(1, 0, 3, 0, 5, 6, 7, 0, 9, 10, 0, 12), 3L, 4L,
+                dimnames = list(c("a", "b", "c"), c("w", "x", "y", "z")))
+    names(dimnames(m)) <- c("g", "c")
+    path <- tempfile(fileext = ".parquet")
+    on.exit(unlink(path))
+    arrow::write_parquet(data.frame(g = rep(rownames(m), 4L), c = rep(colnames(m), each = 3L),
+                                    value = as.vector(m))[as.vector(m) != 0, ], path)
+    x <- DuckDBMatrix(path, datacol = "value", keycols = dimnames(m))
+    expect_equal(as.matrix(x), m)
+    # in an order that is not the order of the keys, and with a key twice absent
+    expect_equal(as.matrix(x[c("c", "a"), c("z", "x", "w")]), m[c("c", "a"), c("z", "x", "w")])
+    expect_equal(as.array(x[, "y", drop = FALSE]), m[, "y", drop = FALSE])
+    # keys without labels, that are not 1 to n
+    path2 <- tempfile(fileext = ".parquet")
+    on.exit(unlink(path2), add = TRUE)
+    arrow::write_parquet(data.frame(g = c(30L, 10L, 20L, 30L), c = c(5L, 5L, 9L, 9L), value = 1:4), path2)
+    y <- DuckDBMatrix(path2, datacol = "value", row = "g", col = "c")
+    expect_identical(unname(as.matrix(y)), matrix(c(2L, 0L, 1L, 0L, 3L, 4L), 3L, 2L))
+    expect_identical(dimnames(y), list(g = c("10", "20", "30"), c = c("5", "9")))
+})
+
+test_that("reading the stored entries into memory is held to the limit of a dense array", {
+    set.seed(8)
+    m <- matrix(0, 40L, 25L)
+    m[sample(length(m), 250L)] <- 1:250
+    path <- tempfile()
+    on.exit(unlink(path, recursive = TRUE))
+    writeCoordArray(m, path, indexcols = c("g", "c"), grid = RegularArrayGrid(dim(m), dim(m)))
+    x <- DuckDBMatrix(path, datacol = "value", keycols = list(g = 1:40, c = 1:25))
+
+    # 250 entries of 2 indices and a value are 750 values, and the whole array is 3000
+    old <- options(DuckDBDataFrame.max_values = 700)
+    on.exit(options(old), add = TRUE)
+    for (to in c("dgCMatrix", "CsparseMatrix", "COO_SparseArray", "SparseArray", "SVT_SparseArray")) {
+        expect_error(as(x, to), class = "duckdbarray_too_large", info = to)
+    }
+    expect_error(as(x, "dgCMatrix"), "250 stored entries")
+    # a block that the caller has chosen is a part of the array, and is not held to it
+    block <- SparseArray::extract_sparse_array(x@seed, list(1:5, 1:5))
+    expect_identical(dim(block), c(5L, 5L))
+    # a subset has fewer entries, and is read
+    expect_s4_class(as(x[1:3, 1:3], "dgCMatrix"), "dgCMatrix")
+
+    options(DuckDBDataFrame.max_values = 800)
+    expect_equal(unname(as.matrix(as(x, "dgCMatrix"))), m, ignore_attr = TRUE)
+    # an array whose cells could not exceed the limit is not counted
+    options(DuckDBDataFrame.max_values = 1e6)
+    calls <- 0L
+    testthat::local_mocked_bindings(nzcount = function(x, ...) { calls <<- calls + 1L; 250 },
+                                    .package = "DuckDBArray")
+    as(x, "dgCMatrix")
+    expect_identical(calls, 0L)
+})

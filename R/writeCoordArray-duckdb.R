@@ -15,7 +15,8 @@
 .buildCopyToSQL <-
 function(tbl, indexcols, datacol, target_path, where_clause = NULL,
          mapping_tables = NULL, grid_group = NULL, partition_by = NULL,
-         grid_suffix = "_group", cluster_by = NULL, append = FALSE)
+         grid_suffix = "_group", cluster_by = NULL, append = FALSE,
+         valuetype = NULL)
 {
     conn <- tbl$src$con
     include_grid_groups <- !is.null(partition_by) && partition_by
@@ -24,7 +25,8 @@ function(tbl, indexcols, datacol, target_path, where_clause = NULL,
         join_clauses <- .buildRemappingJoins(mapping_tables, indexcols, grid_group, conn)
         select_parts <- .buildRemappingSelect(indexcols, datacol, conn,
                                               include_grid_groups = include_grid_groups,
-                                              grid_suffix = grid_suffix)
+                                              grid_suffix = grid_suffix,
+                                              valuetype = valuetype)
         order_cols <- rev(sprintf("m%d.new_idx", seq_along(indexcols)))
         base_query <- sprintf(
             "SELECT %s FROM (%s) t %s",
@@ -34,6 +36,9 @@ function(tbl, indexcols, datacol, target_path, where_clause = NULL,
         )
     } else {
         quoted_cols <- quoteSQLColumns(conn, c(indexcols, datacol))
+        quoted_cols[length(quoted_cols)] <-
+            .castValue(quoted_cols[length(quoted_cols)], valuetype,
+                       as_name = TRUE)
         order_cols <- quoteSQLColumns(conn, rev(indexcols))
         base_query <- sprintf(
             "SELECT %s FROM (%s)",
@@ -68,6 +73,51 @@ function(tbl, indexcols, datacol, target_path, where_clause = NULL,
         append = append)
 }
 
+.castValue <- function(quoted, valuetype, as_name = FALSE) {
+    if (is.null(valuetype)) {
+        return(quoted)
+    }
+    cast <- sprintf("CAST(%s AS %s)", quoted, valuetype)
+    if (as_name) sprintf("%s AS %s", cast, sub("^t[.]", "", quoted)) else cast
+}
+
+#' @importFrom DBI dbGetQuery dbQuoteIdentifier
+.checkValueCast <- function(conn, tbl, datacol, arrow_type) {
+    target <- .valueDuckDBType(arrow_type)
+    integer_types <- c("TINYINT", "SMALLINT", "INTEGER", "BIGINT",
+                       "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT")
+    if (!target %in% integer_types) {
+        return(invisible(NULL))
+    }
+    probe <- dbGetQuery(conn, sprintf("SELECT * FROM (%s) LIMIT 0", sql_render(tbl)))
+    if (!is.double(probe[[datacol]])) {
+        return(invisible(NULL))
+    }
+    col <- as.character(dbQuoteIdentifier(conn, datacol))
+    changed <- dbGetQuery(conn, sprintf("SELECT 1 AS x FROM (%s) WHERE %s <> CAST(%s AS %s) LIMIT 1",
+                                        sql_render(tbl), col, col, target))
+    if (nrow(changed)) {
+        stop(sprintf(paste0("the values of '%s' cannot be stored as %s without changing them. ",
+                            "Use a wider type, as arrowtype = arrow::float64()."),
+                     datacol, arrow_type$ToString()), call. = FALSE)
+    }
+    invisible(NULL)
+}
+
+.valueDuckDBType <- function(arrow_type) {
+    name <- arrow_type$ToString()
+    types <- c(int8 = "TINYINT", int16 = "SMALLINT", int32 = "INTEGER",
+               int64 = "BIGINT", uint8 = "UTINYINT", uint16 = "USMALLINT",
+               uint32 = "UINTEGER", uint64 = "UBIGINT", float = "FLOAT",
+               double = "DOUBLE", bool = "BOOLEAN", string = "VARCHAR",
+               large_string = "VARCHAR")
+    if (!name %in% names(types)) {
+        stop("'arrowtype' ", name, " cannot be used to write a DuckDBArray: use an ",
+             "integer, floating point, boolean or string type", call. = FALSE)
+    }
+    unname(types[[name]])
+}
+
 ### Build remapping JOIN clauses
 #' @importFrom DBI dbQuoteIdentifier
 .buildRemappingJoins <- function(mapping_tables, indexcols, grid_group, conn) {
@@ -99,7 +149,9 @@ function(tbl, indexcols, datacol, target_path, where_clause = NULL,
 ### Build remapping SELECT clause
 #' @importFrom DBI dbQuoteIdentifier
 #' @importFrom DuckDBDataFrame quoteSQLColumns
-.buildRemappingSelect <- function(indexcols, datacol, conn, include_grid_groups = FALSE, grid_suffix = "_group") {
+.buildRemappingSelect <-
+function(indexcols, datacol, conn, include_grid_groups = FALSE,
+         grid_suffix = "_group", valuetype = NULL) {
     quoted_datacol <- quoteSQLColumns(conn, datacol)
 
     if (include_grid_groups) {
@@ -116,7 +168,8 @@ function(tbl, indexcols, datacol, target_path, where_clause = NULL,
             select_parts[length(indexcols) + j] <- sprintf("%s.grid_group AS %s", map_alias, group_col_quoted)
         }
 
-        select_parts[length(select_parts)] <- sprintf("t.%s", quoted_datacol)
+        select_parts[length(select_parts)] <-
+            .castValue(sprintf("t.%s", quoted_datacol), valuetype, as_name = TRUE)
     } else {
         # Original behavior: just index columns
         select_parts <- character(length(indexcols) + 1L)
@@ -128,7 +181,8 @@ function(tbl, indexcols, datacol, target_path, where_clause = NULL,
             select_parts[j] <- sprintf("%s.new_idx AS %s", map_alias, col_quoted)
         }
 
-        select_parts[length(indexcols) + 1L] <- sprintf("t.%s", quoted_datacol)
+        select_parts[length(indexcols) + 1L] <-
+            .castValue(sprintf("t.%s", quoted_datacol), valuetype, as_name = TRUE)
     }
 
     select_parts
@@ -143,7 +197,8 @@ function(tbl, indexcols, datacol, target_path, where_clause = NULL,
 #' @importFrom DuckDBArray dbconn tblconn
 #' @importFrom DuckDBDataFrame parquetPartPath
 .writeDuckDBArraySingle <-
-function(x, path, indexcols, datacol, arrowtype, cluster_by = NULL, ...)
+function(x, path, indexcols, datacol, arrowtype, idxtypes = NULL,
+         cluster_by = NULL, ...)
 {
     # Extract components from DuckDBArray
     seed <- x@seed
@@ -156,7 +211,8 @@ function(x, path, indexcols, datacol, arrowtype, cluster_by = NULL, ...)
 
     # Create index mappings for remapping old keys to 1..N
     viewport_coords <- keycols
-    mappings_result <- .buildIndexMappings(tbl, indexcols, viewport_coords)
+    mappings_result <- .buildIndexMappings(tbl, indexcols, viewport_coords,
+                                           idxtypes = idxtypes)
     mappings <- mappings_result[["mapping_tables"]]
 
     on.exit({
@@ -167,7 +223,8 @@ function(x, path, indexcols, datacol, arrowtype, cluster_by = NULL, ...)
 
     sql <- .buildCopyToSQL(tbl, indexcols, datacol, target,
                            where_clause = NULL, mappings,
-                           cluster_by = cluster_by)
+                           cluster_by = cluster_by,
+                           valuetype = if (!is.null(arrowtype)) .valueDuckDBType(arrowtype))
     dbExecute(conn, sql)
 
     invisible(NULL)
@@ -277,7 +334,7 @@ function(tbl, indexcols, keycols, grid = NULL, along = NULL, offset = 0L,
 
 ### Partitioned DuckDB write using PARTITION_BY
 #' @importFrom DBI dbExecute
-#' @importFrom DuckDBDataFrame dbconn tblconn
+#' @importFrom DuckDBDataFrame dbconn parquetPartFiles parquetPartPath tblconn
 .writeDuckDBArrayPartitionedWithPartitionBy <-
 function(x, path, indexcols, datacol, grid, grid_suffix, idxtypes, arrowtype,
          along = NULL, offset = 0L, group_offset = 0L, append = FALSE,
@@ -291,6 +348,7 @@ function(x, path, indexcols, datacol, grid, grid_suffix, idxtypes, arrowtype,
 
     # Create index mappings ONCE for entire dataset with grid_group column
     # The grid_group column is computed using S4Arrays::mapToGrid
+    valuetype <- if (!is.null(arrowtype)) .valueDuckDBType(arrowtype)
     mappings_result <- .buildIndexMappings(tbl, indexcols, keycols, grid = grid,
                                            along = along, offset = offset,
                                            group_offset = group_offset,
@@ -321,11 +379,20 @@ function(x, path, indexcols, datacol, grid, grid_suffix, idxtypes, arrowtype,
         partition_by = TRUE,
         grid_suffix = grid_suffix,
         cluster_by = cluster_by,
-        append = append
+        append = append,
+        valuetype = valuetype
     )
 
     # Execute single COPY TO - DuckDB handles all partitioning internally
     dbExecute(conn, sql)
+
+    if (!append && !length(parquetPartFiles(path))) {
+        dir.create(path, recursive = TRUE, showWarnings = FALSE)
+        sql <- .buildCopyToSQL(tbl, indexcols, datacol, parquetPartPath(path, 0L),
+                               where_clause = "FALSE", mapping_tables = mappings,
+                               valuetype = valuetype)
+        dbExecute(conn, sql)
+    }
 
     invisible(NULL)
 }

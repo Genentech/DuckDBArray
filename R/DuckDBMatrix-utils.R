@@ -129,6 +129,8 @@ NULL
          col_keycol = keycols[[dim_idx[2L]]])
 }
 
+.asDouble <- function(x) call("as.double", x)
+
 .sumProduct <- function(product) {
     .na_rm_guard(call("sum", product, na.rm = TRUE), product, na.rm = FALSE)
 }
@@ -157,7 +159,7 @@ NULL
     names(y_df)[1L] <- col_key
     conn <- tblconn(table, select = FALSE)
     y_tbl <- .duckdb_matmult_copy(conn, y_df)
-    product_expr <- call("*", call("(", datacol), as.name("y_value"))
+    product_expr <- call("*", .asDouble(call("(", datacol)), as.name("y_value"))
     sum_expr <- .sumProduct(product_expr)
     aggr <- setNames(list(sum_expr), datacol_name)
     result_conn <- conn |>
@@ -207,7 +209,7 @@ NULL
     names(y_df)[1L] <- row_key
     conn <- tblconn(table, select = FALSE)
     y_tbl <- .duckdb_matmult_copy(conn, y_df)
-    product_expr <- call("*", as.name("y_value"), call("(", datacol))
+    product_expr <- call("*", as.name("y_value"), .asDouble(call("(", datacol)))
     sum_expr <- .sumProduct(product_expr)
     aggr <- setNames(list(sum_expr), datacol_name)
     result_conn <- conn |>
@@ -273,7 +275,9 @@ NULL
                    trim = TRUE),
             limit),
             "this self-join does not scale yet (blocked crossprod is future work). Subset the matrix (e.g. to ",
-            "highly variable genes) first, or materialize with as.matrix() and use base R.",
+            "highly variable genes) first, or materialize with as.matrix() and use base R. The number of pairs ",
+            "is an estimate that does not know how few groups they fall into, so if the machine has room for the ",
+            "result, raise options(DuckDBArray.gram_pair_limit = ...) to run it.",
             call. = FALSE)
     }
     invisible(NULL)
@@ -302,7 +306,7 @@ NULL
                          c(b_row, col_key, "value_b"))
     conn_a <- select(conn, !!!select_a)
     conn_b <- select(conn, !!!select_b)
-    aggr <- setNames(list(.sumProduct(call("*", as.name("value_a"), as.name("value_b")))),
+    aggr <- setNames(list(.sumProduct(call("*", .asDouble(as.name("value_a")), .asDouble(as.name("value_b"))))),
                      datacol_name)
     result_conn <- conn_a |>
         inner_join(conn_b, by = col_key) |>
@@ -354,7 +358,7 @@ NULL
                          c(row_key, b_col, "value_b"))
     conn_a <- select(conn, !!!select_a)
     conn_b <- select(conn, !!!select_b)
-    aggr <- setNames(list(.sumProduct(call("*", as.name("value_a"), as.name("value_b")))),
+    aggr <- setNames(list(.sumProduct(call("*", .asDouble(as.name("value_a")), .asDouble(as.name("value_b"))))),
                      datacol_name)
     result_conn <- conn_a |>
         inner_join(conn_b, by = row_key) |>

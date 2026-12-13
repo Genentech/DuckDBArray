@@ -242,6 +242,26 @@ function(x, path, indexcols, datacol, grid, grid_suffix,
 #' \code{\link[S4Arrays]{RegularArrayGrid}} sized from \code{nnz(x)}
 #' directly rather than from \code{dim(x)}.
 #'
+#' @section Layout of the output:
+#' The index columns are the integers 1 to the extent of each dimension. When
+#' the grid has more than one cell the files are in hive directories, one level
+#' for each dimension, named \code{paste0(indexcols[j], grid_suffix, "=", k)}.
+#' The group numbers \code{k} start at 1 and are only the names of the groups:
+#' the dimension tables, not the arithmetic on \code{k}, say which indices a
+#' group holds, and a reader should not assume that they start at 0.
+#'
+#' The entries of each file are sorted by the last index and then the first,
+#' that is sample-major for a features-by-samples matrix, when \code{x} is an
+#' array in memory. They are \emph{not} sorted when \code{x} is a DuckDBArray
+#' and the grid has more than one cell: DuckDB (2.0.1) does not keep the order
+#' of the query when it writes partitions. Nothing in the format depends on the
+#' order, but a reader that wants one has to sort.
+#'
+#' The values are written as the array has them, which for a DuckDBArray is its
+#' R type (a 32-bit integer, a double, ...). \code{arrowtype} writes them as
+#' another type, and a number that the type cannot hold without changing it is
+#' an error, as it is for an array in memory.
+#'
 #' @param x An array-like object.
 #' @param path The path to write the array-like object to.
 #' @param indexcols A character vector of column names for the dimensions of the
@@ -549,6 +569,11 @@ function(x,
 
     schema_arrow <- .coordSchemaArrowTypes(schema)
 
+    valuetype <- if (!is.null(arrowtype)) schema_arrow$value
+    if (!is.null(valuetype)) {
+        .checkValueCast(conn, tbl, datacol, valuetype)
+    }
+
     if (length(grid) == 1L) {
         if (append) {
             stop("'append = TRUE' requires hive-partitioned output ",
@@ -558,7 +583,8 @@ function(x,
                                 path = path,
                                 indexcols = indexcols,
                                 datacol = datacol,
-                                arrowtype = schema_arrow$value,
+                                arrowtype = valuetype,
+                                idxtypes = if (!is.null(max_dim)) schema_arrow$index,
                                 cluster_by = cluster_by,
                                 ...)
     } else {
@@ -569,7 +595,7 @@ function(x,
                                                     grid = grid,
                                                     grid_suffix = grid_suffix,
                                                     idxtypes = schema_arrow$index,
-                                                    arrowtype = schema_arrow$value,
+                                                    arrowtype = valuetype,
                                                     along = along,
                                                     offset = offset,
                                                     group_offset = group_offset,
