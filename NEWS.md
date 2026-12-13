@@ -1,3 +1,49 @@
+# DuckDBArray 1.0.8
+
+## Behavior changes
+
+- Reading all the stored entries of an array into memory as a sparse array is held to the
+  same limit as turning it into a dense one (`options(DuckDBDataFrame.max_values)`):
+  `as(x, "dgCMatrix")`, `"CsparseMatrix"`, `"COO_SparseArray"`, `"SparseArray"` and
+  `"SVT_SparseArray"` refuse an array whose entries (two indices and a value for each, for a
+  matrix) are more values than that, with an error of class `duckdbarray_too_large` that says
+  how many there are. They read whatever the size. An array that could not have that many
+  cells is not counted. A block that a caller asks for, as `extract_sparse_array()` with an
+  index does, is not held to it.
+- `writeCoordArray()` of a DuckDBArray writes the values as the type of `arrowtype`, as it
+  does for an array in memory, and `max_dim` gives the type of the indices of a write to one
+  file, as it does for several. Both were ignored. A number that the type would change, such
+  as 1.5 as an integer, is an error: DuckDB rounds it. A DuckDBArray whose values are stored
+  as 8 or 16 bit integers is written as 32-bit integers when no `arrowtype` is given, since
+  DuckDBDataFrame 1.0.13 reads them as 32-bit integers.
+
+## Bug fixes
+
+- `%*%`, `crossprod()` and `tcrossprod()` multiply in double, as R does. DuckDB multiplied in
+  the type of the values, so 16-bit values such as 60000 overflowed, a logical array had no
+  product ("No function matches"), and the product of two
+  32-bit floats was rounded to 32 bits, about 2.5e-8 off.
+- A DuckDBArray with no stored entries, such as a subset that holds only zeros, is written as
+  a directory that can be read. A write to several files produced none, and the directory
+  could not be opened. It holds one empty file with the types, as the write of an array in
+  memory does.
+
+## Improvements
+
+- `as.matrix()` and `as.array()` of a DuckDBArray put the entries in by position and not by
+  the names of the dimensions: 0.72 s to 0.08 s for 1.8 million stored entries.
+- The error of a `crossprod()` or `tcrossprod()` that is over `DuckDBArray.gram_pair_limit`
+  names the option. The count of pairs is an estimate that does not know how few groups they
+  fall into, so a product that the machine has room for can be over it.
+
+## Documentation
+
+- `?writeCoordArray` says how the output is laid out: the group numbers of the hive
+  directories start at 1 and only name the groups, the files of an array in memory are
+  sorted sample-major, and the files of a DuckDBArray written to several files are not.
+- `?DuckDBArraySeed` says that the sums over a margin add duplicate keys, as the coercion to
+  `dgCMatrix` does.
+
 # DuckDBArray 1.0.7
 
 ## Bug fixes

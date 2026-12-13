@@ -535,3 +535,49 @@ test_that("margin stats honor na.rm (NA propagates when na.rm = FALSE)", {
     eq(rowMaxs(m, na.rm = FALSE), MatrixGenerics::rowMaxs(D, na.rm = FALSE))
     eq(rowMins(m, na.rm = FALSE), MatrixGenerics::rowMins(D, na.rm = FALSE))
 })
+
+.stored_array <- function(m, arrowtype = NULL) {
+    path <- tempfile()
+    writeCoordArray(m, path, indexcols = c("g", "c"), grid = RegularArrayGrid(dim(m), dim(m)),
+                    arrowtype = arrowtype)
+    list(path = path,
+         x = DuckDBMatrix(path, datacol = "value",
+                          keycols = list(g = seq_len(nrow(m)), c = seq_len(ncol(m)))))
+}
+
+.sparse_values <- function(values, n = 40L, k = 25L) {
+    set.seed(5)
+    m <- matrix(0, n, k)
+    m[sample(length(m), 250L)] <- sample(values, 250L, TRUE)
+    m
+}
+
+test_that("matrix products are computed in double, whatever type the values are stored as", {
+    cases <- list(
+        # 8 bits, and 16 bits whose products are far past 32 bits
+        list(.sparse_values(10:40), NULL),
+        list(.sparse_values(30000:60000), NULL),
+        # a boolean has no product in DuckDB
+        list(.sparse_values(1) > 0, NULL),
+        # the product of two 32-bit floats is rounded to 32 bits
+        list(.sparse_values(c(0.1, 0.3, 1 / 3, 2.7)), arrow::float32()))
+    for (i in seq_along(cases)) {
+        d <- .stored_array(cases[[i]][[1L]], cases[[i]][[2L]])
+        on.exit(unlink(d$path, recursive = TRUE), add = TRUE)
+        stored <- unname(as.matrix(d$x))
+        y <- seq(0.5, by = 0.25, length.out = ncol(stored))
+        z <- seq(1.5, by = 0.5, length.out = nrow(stored))
+        expect_equal(unname(as.matrix(crossprod(d$x))), crossprod(stored), tolerance = 1e-12, info = i)
+        expect_equal(unname(as.matrix(tcrossprod(d$x))), tcrossprod(stored), tolerance = 1e-12, info = i)
+        expect_equal(as.vector(as.matrix(d$x %*% y)), as.vector(stored %*% y), tolerance = 1e-12, info = i)
+        expect_equal(as.vector(as.matrix(z %*% d$x)), as.vector(z %*% stored), tolerance = 1e-12, info = i)
+    }
+})
+
+test_that("the error of a Gram product that is over the limit says how to raise it", {
+    pqmat <- DuckDBMatrix(state_path, datacol = "value", row = "index1", col = "index2")
+    old <- options(DuckDBArray.gram_pair_limit = 1)
+    on.exit(options(old), add = TRUE)
+    expect_error(crossprod(pqmat), "options\\(DuckDBArray.gram_pair_limit")
+    expect_error(tcrossprod(pqmat), "does not scale")
+})

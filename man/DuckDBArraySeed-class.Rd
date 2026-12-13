@@ -88,7 +88,10 @@ and differs by representation: coercion of the owning
 \code{CsparseMatrix}, via \code{\link[Matrix]{sparseMatrix}}) silently SUMS
 the duplicate values, while every other materialization path
 (\code{as.matrix()}, \code{as(x, "COO_SparseArray")},
-\code{as(x, "SparseArray")}) silently keeps the LAST one.
+\code{as(x, "SparseArray")}) silently keeps the LAST one. The sums over a
+margin (\code{rowSums()} and \code{colSums()}) add the duplicate values, as
+the coercion to \code{dgCMatrix} does. Arrays that are written by
+\code{writeCoordArray()} from an array in memory never have duplicates.
 }
 
 \section{Accessors}{

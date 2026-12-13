@@ -61,7 +61,10 @@
 #' \code{CsparseMatrix}, via \code{\link[Matrix]{sparseMatrix}}) silently SUMS
 #' the duplicate values, while every other materialization path
 #' (\code{as.matrix()}, \code{as(x, "COO_SparseArray")},
-#' \code{as(x, "SparseArray")}) silently keeps the LAST one.
+#' \code{as(x, "SparseArray")}) silently keeps the LAST one. The sums over a
+#' margin (\code{rowSums()} and \code{colSums()}) add the duplicate values, as
+#' the coercion to \code{dgCMatrix} does. Arrays that are written by
+#' \code{writeCoordArray()} from an array in memory never have duplicates.
 #'
 #' @section Accessors:
 #' In the code snippets below, \code{x} is a DuckDBArraySeed object:
@@ -295,6 +298,34 @@ setReplaceMethod("dimnames", "DuckDBArraySeed", function(x, value) {
     invisible(dims)
 }
 
+#' @importFrom DuckDBDataFrame maxValues
+#' @importFrom SparseArray nzcount
+.checkSparseSize <- function(x) {
+    limit <- maxValues()
+    width <- length(dim(x)) + 1L
+    if (prod(as.numeric(dim(x))) * width <= limit) {
+        return(invisible(x))
+    }
+    nnz <- as.numeric(nzcount(x))
+    n <- nnz * width
+    if (n > limit) {
+        stop(structure(
+            class = c("duckdbarray_too_large", "duckdbdataframe_too_large",
+                      "duckdbdataframe_error", "error", "condition"),
+            list(message = sprintf(
+                paste0("reading the %s stored entries of the array into memory (%s values, about ",
+                       "%.1f GB) is over the limit of %s values. Subset the array, compute in ",
+                       "DuckDB (colSums() and the other summaries of the margins), or raise the ",
+                       "limit with options(DuckDBDataFrame.max_values = ...)."),
+                format(nnz, big.mark = ",", scientific = FALSE),
+                format(n, big.mark = ",", scientific = FALSE),
+                n * 8 / 2^30,
+                format(limit, big.mark = ",", scientific = FALSE)),
+                call = NULL)))
+    }
+    invisible(x)
+}
+
 #' @importFrom DuckDBDataFrame nkey keynames
 .extract_array_index <- function(x, index) {
     if (!is.list(index)) {
@@ -367,6 +398,7 @@ setReplaceMethod("dimnames", "DuckDBArraySeed", function(x, value) {
 # coercions and the default as.matrix()/SparseArray path silently keep the
 # LAST one.
 .collectCOO <- function(x) {
+    .checkSparseSize(x)
     index <- .extract_array_index(x, vector("list", nkey(x@table)))
     dimnames <- .indexDimnames(index)
     df <- as.data.frame(x@table[dimnames, ], optional = TRUE,
@@ -428,14 +460,9 @@ setMethod("extract_array", "DuckDBArraySeed", function(x, index) {
     }
 
     # Columns are ordered: datacol (column 1), then keycols (columns 2, 3, ...)
-    midx <- matrix(NA_character_, nrow = nrow(df), ncol = length(dimnames),
-                   dimnames = list(NULL, names(dimnames)))
-    for (j in seq_along(names(dimnames))) {
-        if (is.null(names(index[[j]]))) {
-            midx[, j] <- as.character(df[[j + 1L]])
-        } else {
-            midx[, j] <- names(index[[j]])[.match_int(df[[j + 1L]], index[[j]])]
-        }
+    midx <- matrix(NA_integer_, nrow = nrow(df), ncol = length(dimnames))
+    for (j in seq_along(dimnames)) {
+        midx[, j] <- .match_int(df[[j + 1L]], index[[j]])
     }
 
     output[midx] <- .dropInteger64(df[[1L]]) # datacol is always column 1
@@ -455,6 +482,9 @@ setMethod("extract_sparse_array", "DuckDBArraySeed", function(x, index) {
         return(as(extract_array(x, index), "SVT_SparseArray"))
     }
 
+    if (is.list(index) && all(vapply(index, is.null, logical(1L)))) {
+        .checkSparseSize(x)
+    }
     index <- .extract_array_index(x, index)
     dimnames <- .indexDimnames(index)
     table <- x@table[dimnames, ]
