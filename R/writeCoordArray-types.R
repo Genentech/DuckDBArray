@@ -58,10 +58,21 @@
         range(vals, na.rm = TRUE)
     }
 
-    if (length(grid) == 1L) {
+    whole <- function() {
         vals <- c(0L, nzvals(x))
         if (!.isIntegerValued(vals)) return(NULL)
-        return(arrowTypeToName(arrowIntType(range(vals, na.rm = TRUE))))
+        arrowTypeToName(arrowIntType(range(vals, na.rm = TRUE)))
+    }
+
+    if (length(grid) == 1L) {
+        return(whole())
+    }
+
+    if (!is(x, "DelayedArray") && (is(x, "sparseMatrix") || is(x, "SparseArray"))) {
+        whole_name <- try(whole(), silent = TRUE)
+        if (!inherits(whole_name, "try-error")) {
+            return(whole_name)
+        }
     }
 
     ranges <- try(blockApply(x, FUN = block_range,

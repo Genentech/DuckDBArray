@@ -367,10 +367,16 @@ setReplaceMethod("dimnames", "DuckDBArraySeed", function(x, value) {
 }
 
 .match_int <- function(x, table) {
+    if (inherits(x, "integer64")) {
+        x <- as.double(x)
+    }
+    if (inherits(table, "integer64")) {
+        table <- as.double(table)
+    }
     n <- length(table)
     if (is.integer(table) && table[1L] == 1L && table[n] == n &&
         !is.unsorted(table, strictly = TRUE)) {
-        x
+        as.integer(x)
     } else {
         match(x, table)
     }

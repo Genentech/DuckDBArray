@@ -235,13 +235,13 @@ function(x, path, indexcols, datacol, arrowtype, idxtypes = NULL,
 ###
 
 ### Compute grid group assignments
-#' @importFrom S4Arrays mapToGrid
+#' @importFrom S4Arrays mapToGrid refdim
 .computeGridGroup <- function(n_keys, grid, dim_index) {
     if (is.null(grid)) {
         return(rep.int(1L, n_keys))
     }
 
-    ndim <- length(grid@refdim)
+    ndim <- length(refdim(grid))
     coords <- matrix(1L, nrow = n_keys, ncol = ndim)
     coords[, dim_index] <- seq_len(n_keys)
     groups <- mapToGrid(coords, grid)[["major"]][, dim_index]
