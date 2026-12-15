@@ -623,3 +623,28 @@ test_that("writeCoordArray falls back to snappy when zstd is unavailable", {
     writeCoordArray(m, path2, grid = RegularArrayGrid(dim(m), dim(m)))
     expect_identical(.codecsUnder(path2), "SNAPPY")
 })
+
+test_that("the value type of a sparse matrix is the same for one cell and for many", {
+    types <- function(m, grid) {
+        out <- tempfile()
+        on.exit(unlink(out, recursive = TRUE))
+        writeCoordArray(m, out, indexcols = c("i", "j"), grid = grid)
+        unname(arrow::open_dataset(out)$schema$GetFieldByName("value")$type$ToString())
+    }
+    mk <- function(x) Matrix::sparseMatrix(i = c(1L, 9L, 5L, 12L), j = c(1L, 2L, 7L, 7L),
+                                           x = x, dims = c(12L, 8L))
+    for (x in list(c(1, 2, 3, 200), c(-5, 2, 3, 4), c(1, 70000, 3, 4), c(1, 2.5, 3, 4),
+                   c(1, NaN, 3, 4), c(1, Inf, 3, 4), c(1, 2, 3, 2^40))) {
+        m <- mk(x)
+        one <- types(m, RegularArrayGrid(dim(m), dim(m)))
+        many <- types(m, RegularArrayGrid(dim(m), c(5L, 3L)))
+        expect_identical(many, one, info = paste(x, collapse = ","))
+    }
+    # other sparse classes and a dense matrix agree as well
+    m <- mk(c(1, 2, 3, 200))
+    g <- RegularArrayGrid(dim(m), c(5L, 3L))
+    for (y in list(as(m, "TsparseMatrix"), as(m, "RsparseMatrix"), as(m, "unpackedMatrix"),
+                   as(m, "SVT_SparseArray"), as(m, "COO_SparseArray"))) {
+        expect_identical(types(y, g), "uint8", info = class(y)[1L])
+    }
+})

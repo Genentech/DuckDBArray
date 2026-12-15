@@ -199,11 +199,11 @@ NULL
     count_of <- function(test)
         call(">", call("sum", call("as.integer", test), na.rm = TRUE), 0L)
     has_na <- count_of(call("is.na", y))
+    has_nan <- call("coalesce", call("isnan", call("max", y, na.rm = TRUE)), FALSE)
     if (nan == "na") {
-        has_na <- count_of(call("|", call("is.na", y), call("is.nan", y)))
+        has_na <- call("|", has_na, has_nan)
     } else if (nan == "nan") {
-        expr <- call("ifelse", count_of(call("is.nan", y)),
-                     dplyr::sql("CAST('NaN' AS DOUBLE)"), expr)
+        expr <- call("ifelse", has_nan, dplyr::sql("CAST('NaN' AS DOUBLE)"), expr)
     }
     call("ifelse", has_na, NA_real_, expr)
 }

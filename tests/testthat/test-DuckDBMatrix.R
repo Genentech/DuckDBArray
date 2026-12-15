@@ -581,3 +581,66 @@ test_that("the error of a Gram product that is over the limit says how to raise 
     expect_error(crossprod(pqmat), "options\\(DuckDBArray.gram_pair_limit")
     expect_error(tcrossprod(pqmat), "does not scale")
 })
+
+test_that("a short vector is written into the query, exactly, and leaves no table behind", {
+    # P selects the entries of y, so the product returns y as it was given: any
+    # digit lost on the way to DuckDB, or a NaN turned into NA, shows
+    n <- 6L
+    perm <- c(3L, 1L, 6L, 2L, 5L, 4L)
+    path <- tempfile(fileext = ".parquet")
+    on.exit(unlink(path))
+    arrow::write_parquet(data.frame(i = perm, j = seq_len(n), value = rep(1, n)), path)
+    P <- DuckDBMatrix(path, datacol = "value", keycols = list(i = seq_len(n), j = seq_len(n)))
+    ntemp <- function() {
+        DBI::dbGetQuery(acquireDuckDBConn(), paste(
+            "SELECT count(*) AS n FROM duckdb_tables() WHERE temporary AND",
+            "table_name LIKE '__duckdb_array_matmult_tmp%'"))$n
+    }
+    before <- ntemp()
+    for (y in list(c(pi, 1/3, 0.1 + 0.2, 1e-300, 2^53 + 2, -0.7),
+                   c(1, NaN, Inf, -Inf, 5, 6),
+                   c(1, NA, 3, 4, 5, 6),
+                   c(1, 2, 3, 4, 5, 6))) {
+        got <- as.vector(as.matrix(P %*% y))
+        # row perm[j] of P has its 1 in column j
+        want <- numeric(n); want[perm] <- y
+        expect_identical(got, want)
+        got <- as.vector(as.matrix(y %*% P))
+        expect_identical(got, y[perm])
+    }
+    expect_identical(ntemp(), before)
+    # a vector over the limit is uploaded and gives the same answer
+    big <- 600L
+    path2 <- tempfile(fileext = ".parquet")
+    on.exit(unlink(path2), add = TRUE)
+    arrow::write_parquet(data.frame(i = seq_len(big), j = seq_len(big), value = rep(1, big)), path2)
+    I <- DuckDBMatrix(path2, datacol = "value", keycols = list(i = seq_len(big), j = seq_len(big)))
+    y <- c(pi, rnorm(big - 1L))
+    expect_identical(as.vector(as.matrix(I %*% y)), y)
+})
+
+test_that("the Gram matrices are exactly symmetric and match the dense ones", {
+    set.seed(11)
+    m <- matrix(0, 30L, 9L, dimnames = list(sprintf("g%02d", 1:30), c(letters[1:8], "Z")))
+    m[sample(length(m), 90L)] <- round(rnorm(90L) * 10, 3)
+    path <- tempfile(fileext = ".parquet")
+    on.exit(unlink(path))
+    df <- do.call(expand.grid, c(dimnames(m), stringsAsFactors = FALSE))
+    df$value <- as.vector(m)
+    names(df)[1:2] <- c("i", "j")
+    arrow::write_parquet(df[df$value != 0, ], path)
+    x <- DuckDBMatrix(path, datacol = "value", keycols = list(i = rownames(m), j = colnames(m)))
+    for (nm in c("crossprod", "tcrossprod")) {
+        g <- as.matrix(get(nm)(x))
+        want <- get(nm)(m)
+        expect_equal(unname(g), unname(want), tolerance = 1e-12)
+        expect_identical(unname(g), t(unname(g)))
+        expect_identical(dimnames(g)[[1L]], dimnames(want)[[1L]])
+        expect_identical(dimnames(g)[[2L]], dimnames(want)[[2L]])
+    }
+    # a Gram of a Gram, and a matrix that has one column
+    g2 <- as.matrix(crossprod(crossprod(x)))
+    expect_equal(unname(g2), unname(crossprod(crossprod(m))), tolerance = 1e-10)
+    one <- x[, 1:2]
+    expect_equal(unname(as.matrix(crossprod(one))), unname(crossprod(m[, 1:2])), tolerance = 1e-12)
+})

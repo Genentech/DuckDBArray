@@ -63,7 +63,7 @@
 #' list.files(tf, full.names = TRUE, recursive = TRUE)
 #'
 #' @export
-#' @importFrom DelayedArray blockApply defaultAutoGrid getAutoBPPARAM
+#' @importFrom DelayedArray defaultAutoGrid getAutoBPPARAM
 #' @importFrom SparseArray COO_SparseArray
 #' @rdname createDimTables
 createDimTables <-
@@ -87,39 +87,13 @@ function(x,
     if (length(grid) == 1L) {
         dimtbls <- vector("list", length(indexcols))
     } else {
-        dimtbls <- blockApply(COO_SparseArray(dim(x)),
-                              FUN = .createDimTables,
-                              indexcols = indexcols,
-                              grid_suffix = grid_suffix,
-                              grid = grid,
-                              as.sparse = TRUE,
-                              BPPARAM = BPPARAM,
-                              verbose = NA)
         dimtbls <- lapply(seq_along(indexcols), function(i) {
-            df <- do.call(rbind, lapply(dimtbls, function(x) x[[i]]))
-            df[order(df[[1L]]), -1L, drop = FALSE]
+            df <- data.frame(.computeGridGroup(dim(x)[i], grid, i))
+            colnames(df) <- paste0(indexcols[i], grid_suffix)
+            df
         })
     }
     names(dimtbls) <- indexcols
 
-    dimtbls
-}
-
-#' @importFrom DelayedArray currentViewport effectiveGrid
-#' @importFrom S4Arrays mapToGrid
-.createDimTables <-
-function(x, paths, indexcols, grid_suffix, idxcol)
-{
-    grid <- effectiveGrid()
-    viewport <- currentViewport()
-    groups <- as.vector(mapToGrid(start(viewport), grid)[["major"]])
-    dimtbls <- vector("list", length(indexcols))
-    for (i in seq_along(indexcols)) {
-        if (all(groups[-i] == 1L)) {
-            tbl <- data.frame(start(viewport)[i]:end(viewport)[i], groups[i])
-            colnames(tbl) <- c("", paste0(indexcols[i], grid_suffix))
-            dimtbls[[i]] <- tbl
-        }
-    }
     dimtbls
 }

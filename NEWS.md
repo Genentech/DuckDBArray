@@ -1,3 +1,30 @@
+# DuckDBArray 1.1.9
+
+## Bug fixes
+
+- An array stored with 64-bit integer index columns (`BIGINT`) is read correctly. The
+  indices were not mapped to positions, so `as.matrix()` of such an array was all zeros
+  and the sparse conversions placed the entries wrongly.
+- `rowVars()`, `colVars()`, `rowSds()`, `colSds()`, `rowMins()` and the other row and
+  column statistics of an array with a `NaN` in it give what matrixStats gives when every
+  stored value is the same: DuckDB folded the test for `NaN` away using the file
+  statistics, so `rowVars(c(2, NaN, 2))` was `NaN` where `NA` is the value and `rowMins()`
+  was 2 where `NaN` is.
+- `createDimTables()` works on an `ArbitraryArrayGrid`.
+
+## Performance
+
+- The row and column statistics above are 2 to 3 times faster, as the `NaN` test is one
+  expression and not a printed string.
+- `x %*% y` with a local `y` sends the values of `y` inline as one statement, not five
+  (`runSVD(IrlbaParam())` on a small fixture: 6.3 s to 4.7 s). The values are exact: 17
+  significant digits, and `NaN`, `Inf` and `-0` are kept.
+- `crossprod()` and `tcrossprod()` compute the upper triangle once and mirror it
+  (about 30% faster).
+- `writeCoordArray()` of an in-memory sparse array finds its cells with one scan of the
+  stored entries, where it made a pass for each cell (about 25% faster), and
+  `createDimTables()` builds its tables by vector operations (300 cells: 760 ms to 4 ms).
+
 # DuckDBArray 1.1.8
 
 ## Behavior changes

@@ -463,3 +463,44 @@ test_that("the maximum and minimum of a margin with no value left are -Inf and I
     expect_identical(unname(rowMaxs(fx$mat, na.rm = TRUE)[3L]), -Inf)
     expect_identical(unname(rowMins(fx$mat, na.rm = TRUE)[3L]), Inf)
 })
+
+test_that("a stored NaN among otherwise equal values is still found when na.rm = FALSE", {
+    # Every number in the file is 2, so the file statistics say that the column
+    # is the constant 2, which is when a per-row test of the value is folded
+    # away: the variance of (2, NaN, 2) is NA and its minimum is NaN, as in base R.
+    m <- matrix(c(2, NaN, 2, 2,
+                  2, 2, NaN, 2,
+                  2, 2, 2, 2,
+                  NaN, 2, 2, 2), nrow = 4, byrow = TRUE,
+                dimnames = list(idx1 = paste0("r", 1:4), idx2 = paste0("c", 1:4)))
+    for (mm in list(m, t(m))) {
+        names(dimnames(mm)) <- c("idx1", "idx2")
+        fx <- .na_matrix_fixture(mm)
+        for (fn in .margin_fns) {
+            .expect_same_stat(get(fn)(fx$mat), .margin_ref(fn, mm, FALSE))
+        }
+        unlink(fx$path)
+    }
+    fx <- .na_matrix_fixture(m)
+    on.exit(unlink(fx$path))
+    expect_true(is.na(rowVars(fx$mat)[1L]) && !is.nan(rowVars(fx$mat)[1L]))
+    expect_true(is.nan(rowMins(fx$mat)[1L]))
+    expect_true(is.na(colVars(fx$mat)[1L]) && !is.nan(colVars(fx$mat)[1L]))
+})
+
+test_that("the NaN guard also holds for a stored NA beside a NaN, and across row groups", {
+    m <- matrix(c(2, NaN, NA, 2,
+                  7, 7, NaN, 7,
+                  Inf, NaN, 1, 1,
+                  1, 2, 3, 4), nrow = 4, byrow = TRUE,
+                dimnames = list(idx1 = paste0("r", 1:4), idx2 = paste0("c", 1:4)))
+    df <- do.call(expand.grid, c(dimnames(m), stringsAsFactors = FALSE))
+    df$value <- as.vector(m)
+    tf <- tempfile(fileext = ".parquet")
+    on.exit(unlink(tf))
+    arrow::write_parquet(df, tf, chunk_size = 3L)
+    mat <- as(DuckDBArray(tf, datacol = "value", keycols = dimnames(m)), "DuckDBMatrix")
+    for (fn in .margin_fns) {
+        .expect_same_stat(get(fn)(mat), .margin_ref(fn, m, FALSE))
+    }
+})

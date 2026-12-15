@@ -103,9 +103,44 @@ NULL
     }
 })
 
+.MATMULT_INLINE_LIMIT <- 500L
+
+.doubleAsText <- function(y) {
+    out <- sprintf("%.17g", y)
+    out[is.nan(y)] <- "NaN"
+    out[y == Inf & !is.na(y)] <- "Infinity"
+    out[y == -Inf & !is.na(y)] <- "-Infinity"
+    out[is.na(y) & !is.nan(y)] <- NA_character_
+    out
+}
+
+.matmultInlineTypes <- function(df) {
+    key <- df[[1L]]
+    key_type <- if (inherits(key, "integer64")) {
+        NA_character_
+    } else if (is.integer(key)) {
+        "INTEGER"
+    } else if (is.character(key)) {
+        "VARCHAR"
+    } else {
+        NA_character_
+    }
+    if (is.na(key_type) || anyNA(key) || !is.double(df[["y_value"]])) {
+        return(NULL)
+    }
+    setNames(c(key_type, "DOUBLE"), c(names(df)[1L], "y_value"))
+}
+
 #' @importFrom dplyr copy_to
-#' @importFrom dbplyr remote_con
+#' @importFrom dbplyr copy_inline remote_con
 .duckdb_matmult_copy <- function(conn, df) {
+    types <- if (nrow(df) <= .MATMULT_INLINE_LIMIT) .matmultInlineTypes(df)
+    if (!is.null(types)) {
+        df <- data.frame(df[[1L]], .doubleAsText(df[["y_value"]]),
+                         stringsAsFactors = FALSE)
+        names(df) <- names(types)
+        return(copy_inline(remote_con(conn), df, types = types))
+    }
     # This temp table is joined exactly once and then discarded, so ANALYZE
     # (gathering statistics to inform the query planner on future reuse) and
     # wrapping the copy in its own transaction buy nothing here; both are
@@ -239,6 +274,40 @@ NULL
 ### Helper functions for self-crossproducts via SQL self-join
 ###
 
+# The Gram matrix G[a, b] = sum over k of x[k, a] * x[k, b] is symmetric, so the
+# self-join keeps the pairs a <= b only, which is half of them, and the other
+# half is the mirror of the first. The aggregate is a materialized CTE because
+# it is read twice and would otherwise be computed twice.
+#
+#' @importFrom DBI dbQuoteIdentifier
+#' @importFrom dbplyr remote_con sql_render
+#' @importFrom dplyr filter group_by inner_join select summarize tbl
+.gramSelfJoin <- function(conn, join_key, free_key, a_name, b_name, datacol_name) {
+    select_a <- setNames(lapply(c(join_key, free_key, datacol_name), as.name),
+                         c(join_key, a_name, "value_a"))
+    select_b <- setNames(lapply(c(join_key, free_key, datacol_name), as.name),
+                         c(join_key, b_name, "value_b"))
+    conn_a <- select(conn, !!!select_a)
+    conn_b <- select(conn, !!!select_b)
+    aggr <- setNames(list(.sumProduct(call("*", .asDouble(as.name("value_a")),
+                                           .asDouble(as.name("value_b"))))),
+                     datacol_name)
+    upper <- conn_a |>
+        inner_join(conn_b, by = join_key) |>
+        filter(!!call("<=", as.name(a_name), as.name(b_name))) |>
+        group_by(!!as.name(a_name), !!as.name(b_name)) |>
+        summarize(!!!aggr, .groups = "drop")
+    con <- remote_con(conn)
+    qa <- dbQuoteIdentifier(con, a_name)
+    qb <- dbQuoteIdentifier(con, b_name)
+    qv <- dbQuoteIdentifier(con, datacol_name)
+    text <- sprintf(paste0("WITH __gram_upper AS MATERIALIZED (%s) ",
+                           "SELECT %s, %s, %s FROM __gram_upper UNION ALL ",
+                           "SELECT %s AS %s, %s AS %s, %s FROM __gram_upper WHERE %s <> %s"),
+                    sql_render(upper), qa, qb, qv, qb, qa, qa, qb, qv, qa, qb)
+    tbl(con, dplyr::sql(text))
+}
+
 # Rough ceiling on the intermediate a Gram (cross-product) self-join builds,
 # in row-pairs. A crossprod / tcrossprod self-join emits ~nnz^2 / contracted_dim
 # co-occurrence pairs before the GROUP BY can reduce them.
@@ -300,18 +369,7 @@ NULL
     conn <- tblconn(table)
     a_row <- paste0(row_key, "_a")
     b_row <- paste0(row_key, "_b")
-    select_a <- setNames(lapply(c(row_key, col_key, datacol_name), as.name),
-                         c(a_row, col_key, "value_a"))
-    select_b <- setNames(lapply(c(row_key, col_key, datacol_name), as.name),
-                         c(b_row, col_key, "value_b"))
-    conn_a <- select(conn, !!!select_a)
-    conn_b <- select(conn, !!!select_b)
-    aggr <- setNames(list(.sumProduct(call("*", .asDouble(as.name("value_a")), .asDouble(as.name("value_b"))))),
-                     datacol_name)
-    result_conn <- conn_a |>
-        inner_join(conn_b, by = col_key) |>
-        group_by(!!as.name(a_row), !!as.name(b_row)) |>
-        summarize(!!!aggr, .groups = "drop")
+    result_conn <- .gramSelfJoin(conn, col_key, row_key, a_row, b_row, datacol_name)
     # Build keycols for the result matrix (n x n where n = nrow(x))
     rn <- names(row_keycol)
     result_keycols <- setNames(
@@ -352,18 +410,7 @@ NULL
     conn <- tblconn(table)
     a_col <- paste0(col_key, "_a")
     b_col <- paste0(col_key, "_b")
-    select_a <- setNames(lapply(c(row_key, col_key, datacol_name), as.name),
-                         c(row_key, a_col, "value_a"))
-    select_b <- setNames(lapply(c(row_key, col_key, datacol_name), as.name),
-                         c(row_key, b_col, "value_b"))
-    conn_a <- select(conn, !!!select_a)
-    conn_b <- select(conn, !!!select_b)
-    aggr <- setNames(list(.sumProduct(call("*", .asDouble(as.name("value_a")), .asDouble(as.name("value_b"))))),
-                     datacol_name)
-    result_conn <- conn_a |>
-        inner_join(conn_b, by = row_key) |>
-        group_by(!!as.name(a_col), !!as.name(b_col)) |>
-        summarize(!!!aggr, .groups = "drop")
+    result_conn <- .gramSelfJoin(conn, row_key, col_key, a_col, b_col, datacol_name)
     # Build keycols for the result matrix (n x n where n = ncol(x))
     cn <- names(col_keycol)
     result_keycols <- setNames(
