@@ -151,6 +151,56 @@ NULL
             analyze = FALSE, in_transaction = FALSE)
 }
 
+# A structural zero times a finite number is zero, so a product may skip the
+# zeros a sparse matrix does not store. It may not skip them when the other
+# factor is missing or not finite: in R, 0 * NA is NA, and 0 * NaN, 0 * Inf
+# and 0 * -Inf are NaN.
+.zeroTimesClass <- function(y) {
+    na <- is.na(y) & !is.nan(y)
+    bad <- is.nan(y) | is.infinite(y)
+    list(na = na, bad = bad, any = any(na | bad))
+}
+
+.copyTempFrame <- function(conn, df) {
+    copy_to(remote_con(conn), df, name = .duckdb_matmult_tmp_counter(),
+            temporary = TRUE, overwrite = TRUE,
+            analyze = FALSE, in_transaction = FALSE)
+}
+
+# 'agg' holds one row per group that stores something, with the sum of the
+# stored products and how many of the missing-or-nonfinite factors that group
+# actually stores. Groups that store nothing are not in 'agg'; a left join
+# from every group key puts them back. A group that misses one of those
+# factors takes NA when the factor is NA (NA dominates) and NaN otherwise.
+.applyImplicitZeroCorrection <- function(agg, group_key, group_keycol,
+                                         datacol_name, n_na, n_bad, const_name) {
+    rows <- as.data.frame(setNames(list(unname(group_keycol)), group_key),
+                          stringsAsFactors = FALSE)
+    row_tbl <- .copyTempFrame(agg, rows)
+    con <- remote_con(agg)
+    qv <- as.character(dbQuoteIdentifier(con, datacol_name))
+    qna <- as.character(dbQuoteIdentifier(con, "__hit_na"))
+    qbad <- as.character(dbQuoteIdentifier(con, "__hit_bad"))
+    case_sql <- paste0(
+        "CASE WHEN ", qna, " IS NULL THEN ",
+            "CASE WHEN ", n_na, " > 0 THEN NULL ",
+                 "WHEN ", n_bad, " > 0 THEN CAST('NaN' AS DOUBLE) ELSE 0 END ",
+        "WHEN ", qna, " < ", n_na, " THEN NULL ",
+        "WHEN ", qbad, " < ", n_bad, " THEN ",
+            "CASE WHEN ", qv, " IS NULL THEN NULL ELSE CAST('NaN' AS DOUBLE) END ",
+        "ELSE ", qv, " END")
+    keep_sql <- paste0("(", qv, " IS NULL OR isnan(", qv, ") OR ", qv, " <> 0)")
+    corrected <- row_tbl |>
+        left_join(agg, by = group_key) |>
+        mutate(!!!setNames(list(dplyr::sql(case_sql), 1L), c(datacol_name, const_name))) |>
+        filter(dplyr::sql(keep_sql))
+    select(corrected, all_of(c(group_key, datacol_name, const_name)))
+}
+
+.poisonHits <- function(flag) {
+    call("sum", call("as.integer", call("==", as.name("__poison"), flag)), na.rm = TRUE)
+}
+
 .get_matrix_keycols <- function(table) {
     keycols <- table@keycols
     lens <- lengths(keycols)
@@ -189,19 +239,38 @@ NULL
         stop("non-conformable arguments: ncol(x) = ", length(col_keycol),
              ", length(y) = ", length(y))
     }
-    y_df <- data.frame(col_idx = col_keycol, y_value = as.numeric(y),
+    y_num <- as.numeric(y)
+    cls <- .zeroTimesClass(y_num)
+    y_df <- data.frame(col_idx = unname(col_keycol), y_value = y_num,
                        stringsAsFactors = FALSE)
     names(y_df)[1L] <- col_key
     conn <- tblconn(table, select = FALSE)
-    y_tbl <- .duckdb_matmult_copy(conn, y_df)
     product_expr <- call("*", .asDouble(call("(", datacol)), as.name("y_value"))
     sum_expr <- .sumProduct(product_expr)
-    aggr <- setNames(list(sum_expr), datacol_name)
-    result_conn <- conn |>
-        left_join(y_tbl, by = col_key) |>
-        group_by(!!as.name(row_key)) |>
-        summarize(!!!aggr, .groups = "drop") |>
-        mutate(`__col__` = 1L)
+    if (!cls$any) {
+        y_tbl <- .duckdb_matmult_copy(conn, y_df)
+        aggr <- setNames(list(sum_expr), datacol_name)
+        result_conn <- conn |>
+            left_join(y_tbl, by = col_key) |>
+            group_by(!!as.name(row_key)) |>
+            summarize(!!!aggr, .groups = "drop") |>
+            mutate(`__col__` = 1L)
+    } else {
+        poison <- rep.int(0L, length(y_num))
+        poison[cls$na] <- 1L
+        poison[cls$bad] <- 2L
+        y_df[["__poison"]] <- poison
+        y_tbl <- .copyTempFrame(conn, y_df)
+        aggr <- setNames(list(sum_expr, .poisonHits(1L), .poisonHits(2L)),
+                         c(datacol_name, "__hit_na", "__hit_bad"))
+        agg <- conn |>
+            left_join(y_tbl, by = col_key) |>
+            group_by(!!as.name(row_key)) |>
+            summarize(!!!aggr, .groups = "drop")
+        result_conn <- .applyImplicitZeroCorrection(
+            agg, row_key, row_keycol, datacol_name,
+            sum(cls$na), sum(cls$bad), "__col__")
+    }
     # Build keycols for result matrix (n x 1)
     rn <- names(row_keycol)
     result_keycols <- setNames(
@@ -239,19 +308,38 @@ NULL
         stop("non-conformable arguments: length(y) = ", length(y),
              ", nrow(x) = ", length(row_keycol))
     }
-    y_df <- data.frame(row_idx = row_keycol, y_value = as.numeric(y),
+    y_num <- as.numeric(y)
+    cls <- .zeroTimesClass(y_num)
+    y_df <- data.frame(row_idx = unname(row_keycol), y_value = y_num,
                        stringsAsFactors = FALSE)
     names(y_df)[1L] <- row_key
     conn <- tblconn(table, select = FALSE)
-    y_tbl <- .duckdb_matmult_copy(conn, y_df)
     product_expr <- call("*", as.name("y_value"), .asDouble(call("(", datacol)))
     sum_expr <- .sumProduct(product_expr)
-    aggr <- setNames(list(sum_expr), datacol_name)
-    result_conn <- conn |>
-        left_join(y_tbl, by = row_key) |>
-        group_by(!!as.name(col_key)) |>
-        summarize(!!!aggr, .groups = "drop") |>
-        mutate(`__row__` = 1L)
+    if (!cls$any) {
+        y_tbl <- .duckdb_matmult_copy(conn, y_df)
+        aggr <- setNames(list(sum_expr), datacol_name)
+        result_conn <- conn |>
+            left_join(y_tbl, by = row_key) |>
+            group_by(!!as.name(col_key)) |>
+            summarize(!!!aggr, .groups = "drop") |>
+            mutate(`__row__` = 1L)
+    } else {
+        poison <- rep.int(0L, length(y_num))
+        poison[cls$na] <- 1L
+        poison[cls$bad] <- 2L
+        y_df[["__poison"]] <- poison
+        y_tbl <- .copyTempFrame(conn, y_df)
+        aggr <- setNames(list(sum_expr, .poisonHits(1L), .poisonHits(2L)),
+                         c(datacol_name, "__hit_na", "__hit_bad"))
+        agg <- conn |>
+            left_join(y_tbl, by = row_key) |>
+            group_by(!!as.name(col_key)) |>
+            summarize(!!!aggr, .groups = "drop")
+        result_conn <- .applyImplicitZeroCorrection(
+            agg, col_key, col_keycol, datacol_name,
+            sum(cls$na), sum(cls$bad), "__row__")
+    }
     # Build keycols for result matrix (1 x m)
     cn <- names(col_keycol)
     result_keycols <- setNames(
@@ -306,6 +394,72 @@ NULL
                            "SELECT %s AS %s, %s AS %s, %s FROM __gram_upper WHERE %s <> %s"),
                     sql_render(upper), qa, qb, qv, qb, qa, qa, qb, qv, qa, qb)
     tbl(con, dplyr::sql(text))
+}
+
+# TRUE when a stored value is NA, or (doubles only) NaN or an infinity. A direct
+# isnan() filter is not used: on a Parquet column whose statistics look constant
+# DuckDB folds it away and a stored NaN disappears. Adding 0 * random() makes the
+# value a computed expression, which those statistics do not describe.
+.gramHasNonfinite <- function(src, datacol_name, is_double) {
+    quoted <- as.character(dbQuoteIdentifier(remote_con(src), datacol_name))
+    proj <- if (is_double) paste0(quoted, " + 0 * random()") else quoted
+    where <- if (is_double) "isnan(v) OR isinf(v) OR v IS NULL" else "v IS NULL"
+    sql <- paste0("SELECT 1 AS x FROM (SELECT ", proj, " AS v FROM (",
+                  sql_render(src), ") AS __s) AS __t WHERE ", where, " LIMIT 1")
+    nrow(dbGetQuery(remote_con(src), sql)) > 0L
+}
+
+# The stored-stored Gram misses 0 * v wherever a row stores a non-finite or
+# missing v and does not store the other column. That term is NA when v is NA
+# and NaN otherwise, and it is symmetric, so both triangles are written. The
+# diagonal is v * v and is already in the stored Gram.
+.correctGramImplicitZeros <- function(gram, src, group_key, free_key, free_keycol,
+                                      a_name, b_name, datacol_name, is_double) {
+    con <- remote_con(src)
+    q <- function(name) as.character(dbQuoteIdentifier(con, name))
+    qg <- q(group_key)
+    qf <- q(free_key)
+    qv <- q(datacol_name)
+    qa <- q(a_name)
+    qb <- q(b_name)
+    where <- if (is_double) "isnan(__v) OR isinf(__v) OR __v IS NULL" else "__v IS NULL"
+    keys <- as.data.frame(setNames(list(unname(free_keycol)), free_key),
+                          stringsAsFactors = FALSE)
+    key_sql <- sql_render(.copyTempFrame(src, keys))
+    # row_number() is a barrier: a filter on the raw column is folded from the
+    # file statistics, and those statistics leave NaN out.
+    contam_sql <- paste0(
+        "WITH __src AS MATERIALIZED (SELECT ", qg, " AS __g, ", qf, " AS __f, ", qv, " AS __v, ",
+        "row_number() OVER () AS __n FROM (", sql_render(src), ") AS __raw), ",
+        "__poison AS (SELECT __g, __f AS __a, __v FROM __src WHERE ", where, "), ",
+        "__stored AS (SELECT __g, __f FROM __src), ",
+        "__dir AS (SELECT p.__a AS __a, c.", qf, " AS __b, bool_or(p.__v IS NULL) AS __has_na ",
+        "FROM __poison p CROSS JOIN (", key_sql, ") c ",
+        "LEFT JOIN __stored s ON s.__g = p.__g AND s.__f = c.", qf, " ",
+        "WHERE s.__f IS NULL GROUP BY p.__a, c.", qf, ") ",
+        "SELECT __a AS ", qa, ", __b AS ", qb, ", bool_or(__has_na) AS __has_na FROM (",
+        "SELECT __a, __b, __has_na FROM __dir ",
+        "UNION ALL SELECT __b, __a, __has_na FROM __dir) __u GROUP BY __a, __b")
+    paste0(
+        "SELECT COALESCE(__g.", qa, ", __c.", qa, ") AS ", qa, ", ",
+        "COALESCE(__g.", qb, ", __c.", qb, ") AS ", qb, ", ",
+        "CASE WHEN __c.__has_na THEN NULL ",
+        "WHEN __c.__has_na IS FALSE AND __g.", qv, " IS NULL AND __g.", qa, " IS NOT NULL THEN NULL ",
+        "WHEN __c.__has_na IS FALSE THEN CAST('NaN' AS DOUBLE) ",
+        "ELSE __g.", qv, " END AS ", qv, " ",
+        "FROM (", sql_render(gram), ") AS __g FULL OUTER JOIN (", contam_sql, ") AS __c ",
+        "ON __g.", qa, " = __c.", qa, " AND __g.", qb, " = __c.", qb)
+}
+
+.finishGram <- function(gram, src, table, group_key, free_key, free_keycol,
+                        a_name, b_name, datacol_name) {
+    is_double <- identical(coltypes(table)[[datacol_name]], "double")
+    if (!.gramHasNonfinite(src, datacol_name, is_double)) {
+        return(gram)
+    }
+    text <- .correctGramImplicitZeros(gram, src, group_key, free_key, free_keycol,
+                                      a_name, b_name, datacol_name, is_double)
+    tbl(remote_con(src), dplyr::sql(text))
 }
 
 # Rough ceiling on the intermediate a Gram (cross-product) self-join builds,
@@ -369,7 +523,9 @@ NULL
     conn <- tblconn(table)
     a_row <- paste0(row_key, "_a")
     b_row <- paste0(row_key, "_b")
-    result_conn <- .gramSelfJoin(conn, col_key, row_key, a_row, b_row, datacol_name)
+    result_conn <- .finishGram(
+        .gramSelfJoin(conn, col_key, row_key, a_row, b_row, datacol_name),
+        conn, table, col_key, row_key, row_keycol, a_row, b_row, datacol_name)
     # Build keycols for the result matrix (n x n where n = nrow(x))
     rn <- names(row_keycol)
     result_keycols <- setNames(
@@ -410,7 +566,9 @@ NULL
     conn <- tblconn(table)
     a_col <- paste0(col_key, "_a")
     b_col <- paste0(col_key, "_b")
-    result_conn <- .gramSelfJoin(conn, row_key, col_key, a_col, b_col, datacol_name)
+    result_conn <- .finishGram(
+        .gramSelfJoin(conn, row_key, col_key, a_col, b_col, datacol_name),
+        conn, table, row_key, col_key, col_keycol, a_col, b_col, datacol_name)
     # Build keycols for the result matrix (n x n where n = ncol(x))
     cn <- names(col_keycol)
     result_keycols <- setNames(

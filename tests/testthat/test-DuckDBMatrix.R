@@ -597,9 +597,11 @@ test_that("a short vector is written into the query, exactly, and leaves no tabl
             "table_name LIKE '__duckdb_array_matmult_tmp%'"))$n
     }
     before <- ntemp()
+    # Every other entry of a row is an implicit zero. 0 times a finite number is
+    # 0, so a finite y comes back as itself, which is how a lost digit would show.
+    # NA, NaN and the infinities are not finite: 0 times them is not 0, so they
+    # are compared with the dense product below rather than with this permutation.
     for (y in list(c(pi, 1/3, 0.1 + 0.2, 1e-300, 2^53 + 2, -0.7),
-                   c(1, NaN, Inf, -Inf, 5, 6),
-                   c(1, NA, 3, 4, 5, 6),
                    c(1, 2, 3, 4, 5, 6))) {
         got <- as.vector(as.matrix(P %*% y))
         # row perm[j] of P has its 1 in column j
@@ -617,6 +619,80 @@ test_that("a short vector is written into the query, exactly, and leaves no tabl
     I <- DuckDBMatrix(path2, datacol = "value", keycols = list(i = seq_len(big), j = seq_len(big)))
     y <- c(pi, rnorm(big - 1L))
     expect_identical(as.vector(as.matrix(I %*% y)), y)
+})
+
+test_that("a structural zero times NA, NaN or Inf is not dropped from a product", {
+    # The identity, stored without its zeros. Row r1 holds 1 in column c1 only.
+    m <- matrix(c(1, 0, 0, 1), 2, 2, dimnames = list(c("r1", "r2"), c("c1", "c2")))
+    df <- data.frame(i = c("r1", "r2"), j = c("c1", "c2"), value = c(1, 1))
+    path <- tempfile(fileext = ".parquet")
+    on.exit(unlink(path), add = TRUE)
+    arrow::write_parquet(df, path)
+    x <- DuckDBMatrix(path, datacol = "value",
+                      keycols = list(i = rownames(m), j = colnames(m)))
+    same <- function(got, want) expect_identical(unname(as.matrix(got)), unname(want))
+    # r1: 1 * 1 + 0 * Inf = NaN; r2: 0 * 1 + 1 * Inf = Inf
+    same(x %*% c(1, Inf), m %*% c(1, Inf))
+    same(x %*% c(NA, 1), m %*% c(NA, 1))
+    same(x %*% c(1, NaN), m %*% c(1, NaN))
+    same(x %*% c(-Inf, 4), m %*% c(-Inf, 4))
+    same(c(1, Inf) %*% x, c(1, Inf) %*% m)
+    same(c(NA, 1) %*% x, c(NA, 1) %*% m)
+    # a row with nothing stored is 0 * NA, which is NA, not the fill 0
+    m0 <- matrix(c(1, 0, 0, 0), 2, 2, dimnames = dimnames(m))
+    df0 <- data.frame(i = "r1", j = "c1", value = 1)
+    path0 <- tempfile(fileext = ".parquet")
+    on.exit(unlink(path0), add = TRUE)
+    arrow::write_parquet(df0, path0)
+    x0 <- DuckDBMatrix(path0, datacol = "value",
+                       keycols = list(i = rownames(m0), j = colnames(m0)))
+    same(x0 %*% c(NA, 4), m0 %*% c(NA, 4))
+    same(x0 %*% c(Inf, 4), m0 %*% c(Inf, 4))
+
+    # crossprod / tcrossprod miss the same 0 * v term when v is stored and the
+    # other entry of that row is not
+    store <- function(mat) {
+        dn <- dimnames(mat)
+        grid <- do.call(expand.grid, c(dn, stringsAsFactors = FALSE))
+        grid$value <- as.vector(mat)
+        grid <- grid[is.na(grid$value) | grid$value != 0, , drop = FALSE]
+        names(grid)[1:2] <- c("i", "j")
+        p <- tempfile(fileext = ".parquet")
+        arrow::write_parquet(grid, p)
+        list(path = p,
+             x = DuckDBMatrix(p, datacol = "value",
+                              keycols = list(i = dn[[1L]], j = dn[[2L]])))
+    }
+    m_inf <- matrix(c(Inf, 1, 0, 1), 2, 2, dimnames = dimnames(m))
+    s <- store(m_inf)
+    on.exit(unlink(s$path), add = TRUE)
+    same(crossprod(s$x), crossprod(m_inf))
+    m_na <- matrix(c(NA, 1, 0, 1), 2, 2, dimnames = dimnames(m))
+    s <- store(m_na)
+    on.exit(unlink(s$path), add = TRUE)
+    same(crossprod(s$x), crossprod(m_na))
+    m_nan <- matrix(c(NaN, 1, 0, 0), 2, 2, byrow = TRUE,
+                    dimnames = dimnames(m))
+    s <- store(m_nan)
+    on.exit(unlink(s$path), add = TRUE)
+    same(tcrossprod(s$x), tcrossprod(m_nan))
+    same(crossprod(s$x), crossprod(m_nan))
+    # every finite value in the file is 2, which is when DuckDB folds a NaN
+    # test away using the column statistics. The implicit zero still counts.
+    m_fold <- matrix(c(2, 2, NaN, 0), 2, 2, byrow = TRUE, dimnames = dimnames(m))
+    s <- store(m_fold)
+    on.exit(unlink(s$path), add = TRUE)
+    same(crossprod(s$x), crossprod(m_fold))
+    m_ina <- matrix(c(NA_integer_, 1L, 0L, 1L), 2, 2, dimnames = dimnames(m))
+    s <- store(m_ina)
+    on.exit(unlink(s$path), add = TRUE)
+    same(crossprod(s$x), crossprod(m_ina))
+    # an integer matrix has no Inf, but 0 * NA is still NA
+    m_int <- matrix(c(1L, 0L, 0L, 1L), 2, 2, dimnames = dimnames(m))
+    s <- store(m_int)
+    on.exit(unlink(s$path), add = TRUE)
+    same(s$x %*% c(NA, 1), m_int %*% c(NA, 1))
+    same(crossprod(s$x, c(1, NA)), crossprod(m_int, c(1, NA)))
 })
 
 test_that("the Gram matrices are exactly symmetric and match the dense ones", {
