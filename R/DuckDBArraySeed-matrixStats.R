@@ -229,6 +229,7 @@ function(x, na.rm = FALSE, dims = 1, fill = x@fill, ..., useNames = TRUE) {
 #' @importFrom MatrixGenerics rowSums
 setMethod("rowSums", "DuckDBArraySeed", function(x, na.rm = FALSE, dims = 1, fill = x@fill, ...) {
     .checkSeedFill(x, fill)
+    .checkMarginFill(x@fill)
     out_fill <- x@fill
     if (out_fill != 0) {
         out_fill <- out_fill * prod(tail(dim(x), - dims))
@@ -241,6 +242,7 @@ setMethod("rowSums", "DuckDBArraySeed", function(x, na.rm = FALSE, dims = 1, fil
 #' @importFrom MatrixGenerics colSums
 setMethod("colSums", "DuckDBArraySeed", function(x, na.rm = FALSE, dims = 1, fill = x@fill, ...) {
     .checkSeedFill(x, fill)
+    .checkMarginFill(x@fill)
     out_fill <- x@fill
     if (out_fill != 0) {
         out_fill <- out_fill * prod(head(dim(x), dims))

@@ -87,6 +87,10 @@
 #'         of dimension \code{MARGIN}}
 #'       \item{\code{FUN}}{function to be used to carry out the sweep}
 #'     }
+#'     The result is what base R gives on the dense array. Where an element that
+#'     is not stored (a zero) does not stay zero, as for \code{0 * Inf},
+#'     \code{0 * NA} and \code{0 / 0}, the elements that are not stored in those
+#'     slices are written, up to \code{options(DuckDBArray.implicit_zero_limit)}.
 #'   }
 #' }
 #'
@@ -164,19 +168,26 @@ NULL
     list(keycols = keycols, groups = groups, along = along, k = k)
 }
 
-# Only a floating point column can hold a NaN. The test is is.nan(), which
-# dbplyr writes as a printf() comparison. DuckDB's own isnan() is not used: on a
-# Parquet column that has no NULL it comes back FALSE for a stored NaN in DuckDB
-# 2.0.0, apparently because the file statistics leave NaN out; printf() does not
-# fail that way.
-# printf() cannot format an integer, so the other types are left alone.
 .canHoldNaN <- function(x) {
     identical(unname(coltypes(x)), "double")
 }
 
-# With na.rm = TRUE a stored NaN is missing, as it is in base R, so it is made
-# NULL and the handling of a stored NA applies to it. SQL aggregates skip NULL
-# but not NaN.
+.checkMarginFill <- function(fill) {
+    if (!isTRUE(is.finite(fill))) {
+        stop(structure(
+            class = c("duckdbarray_nonfinite_fill", "duckdbdataframe_error",
+                      "error", "condition"),
+            list(message = sprintf(
+                paste0("the elements of the array that are not stored are %s (for example ",
+                       "after x * Inf, x * NA or x + Inf), and the statistics of its rows ",
+                       "and columns do not support that. Compute it with as.matrix(x) ",
+                       "on a subset, or use a finite value."),
+                format(fill)),
+                call = NULL)))
+    }
+    invisible(fill)
+}
+
 .marginData <- function(x, na.rm) {
     datacols <- x@datacols
     if (isTRUE(na.rm) && .canHoldNaN(x)) {
@@ -186,11 +197,6 @@ NULL
     datacols
 }
 
-# With na.rm = FALSE a margin with a stored NA is NA. A stored NaN gives NaN,
-# which SQL already does for a sum, a mean and a maximum; 'nan' says what else
-# the result has to be: "na" for a variance, which base R gives as NA, and
-# "nan" for a minimum, which SQL leaves as the smallest other value because it
-# orders NaN above every number.
 .na_rm_guard <- function(expr, y, na.rm, nan = c("keep", "na", "nan")) {
     nan <- match.arg(nan)
     if (isTRUE(na.rm)) {
@@ -208,9 +214,6 @@ NULL
     call("ifelse", has_na, NA_real_, expr)
 }
 
-# Number of elements of a margin of extent k that are not NA. The stored rows
-# of a group hold n() values of which count(y) are not NA; the rest of the
-# extent holds the fill value.
 .nonMissing <- function(y, k) {
     call("(", call("-", k, call("(", call("-", call("n"), call("count", y)))))
 }
@@ -268,6 +271,7 @@ function(x, value = TRUE, na.rm = FALSE, dims = 1, fill = 0, ..., useNames = TRU
 #' @importFrom stats setNames
 .marginMaxs <- function(x, na.rm = FALSE, dims = 1, fill = 0,
                         margin = c("row", "col")) {
+    .checkMarginFill(fill)
     lst <- .marginSetup(x, dims = dims, margin = margin)
     keycols <- lst$keycols; groups <- lst$groups; along <- lst$along; k <- lst$k
     datacols <- .marginData(x, na.rm)
@@ -307,6 +311,7 @@ function(x, na.rm = FALSE, dims = 1, fill = 0, ..., useNames = TRUE) {
 #' @importFrom stats setNames
 .marginMeans <- function(x, na.rm = FALSE, dims = 1, fill = 0,
                          margin = c("row", "col")) {
+    .checkMarginFill(fill)
     lst <- .marginSetup(x, dims = dims, margin = margin)
     keycols <- lst$keycols; groups <- lst$groups; along <- lst$along; k <- lst$k
     datacols <- .marginData(x, na.rm)
@@ -358,6 +363,7 @@ setMethod("colMeans", "DuckDBTable", function(x, na.rm = FALSE, dims = 1, fill =
 #' @importFrom stats setNames
 .marginMins <- function(x, na.rm = FALSE, dims = 1, fill = 0,
                         margin = c("row", "col")) {
+    .checkMarginFill(fill)
     lst <- .marginSetup(x, dims = dims, margin = margin)
     keycols <- lst$keycols; groups <- lst$groups; along <- lst$along; k <- lst$k
     datacols <- .marginData(x, na.rm)
@@ -397,6 +403,7 @@ function(x, na.rm = FALSE, dims = 1, fill = 0, ..., useNames = TRUE) {
 #' @importFrom stats setNames
 .marginSums <- function(x, na.rm = FALSE, dims = 1, fill = 0,
                         margin = c("row", "col")) {
+    .checkMarginFill(fill)
     lst <- .marginSetup(x, dims = dims, margin = margin)
     keycols <- lst$keycols; groups <- lst$groups; along <- lst$along; k <- lst$k
     datacols <- .marginData(x, na.rm)
@@ -443,6 +450,7 @@ setMethod("colSums", "DuckDBTable", function(x, na.rm = FALSE, dims = 1, fill = 
 #' @importFrom stats setNames
 .marginVars <- function(x, na.rm = FALSE, dims = 1, fill = 0,
                         margin = c("row", "col")) {
+    .checkMarginFill(fill)
     lst <- .marginSetup(x, dims = dims, margin = margin)
     keycols <- lst$keycols; groups <- lst$groups; along <- lst$along; k <- lst$k
     datacols <- .marginData(x, na.rm)
@@ -497,6 +505,13 @@ setMethod("colSums", "DuckDBTable", function(x, na.rm = FALSE, dims = 1, fill = 
         expr <- call("ifelse", call(">", kk, 1L),
                      call("/", call("(", sum_sq_dev_full), call("(", call("-", kk, 1L))),
                      NA_real_)
+        if (.canHoldNaN(x)) {
+            has_inf <- call("coalesce",
+                            call(">", call("sum", call("as.integer", call("isinf", y)),
+                                           na.rm = TRUE), 0L), FALSE)
+            expr <- call("ifelse", call("&", call(">", kk, 1L), has_inf),
+                         dplyr::sql("CAST('NaN' AS DOUBLE)"), expr)
+        }
         .na_rm_guard(expr, y, na.rm, nan = if (.canHoldNaN(x)) "na" else "keep")
     }), names(datacols))
 
@@ -549,9 +564,29 @@ function(x, na.rm = FALSE, dims = 1, fill = 0, ..., useNames = TRUE) {
 ### sweep method
 ###
 
+.sweepBadSlots <- function(FUN, STATS) {
+    zero_op <- match.fun(FUN)(0, as.numeric(STATS))
+    is.na(zero_op) | zero_op != 0
+}
+
+#' @importFrom dplyr all_of anti_join cross_join mutate select
+.sweepImplicitCells <- function(x, MARGIN, conn, df, bad, FUN, key, stats, value) {
+    other <- x@keycols[-MARGIN]
+    .checkImplicitZeroSize(sum(bad) * prod(lengths(other, use.names = FALSE)), "sweep()")
+    cells <- .copyTempFrame(conn, df[bad, , drop = FALSE])
+    for (k in names(other)) {
+        keys <- setNames(data.frame(unname(other[[k]]), stringsAsFactors = FALSE), k)
+        cells <- cross_join(cells, .copyTempFrame(conn, keys))
+    }
+    keycols <- names(x@keycols)
+    cells <- anti_join(cells, select(conn, all_of(keycols)), by = keycols)
+    cells <- mutate(cells, !!!setNames(list(call(FUN, 0, as.name(stats))), value))
+    select(cells, all_of(c(keycols, value)))
+}
+
 #' @export
 #' @importFrom DelayedArray sweep
-#' @importFrom dplyr left_join
+#' @importFrom dplyr all_of left_join mutate select union_all
 #' @importFrom S4Vectors endoapply isSingleNumber
 #' @importFrom stats setNames
 setMethod("sweep", "DuckDBTable",
@@ -578,8 +613,20 @@ function(x, MARGIN, STATS, FUN = "/", check.margin = TRUE, ...) {
     stats <- tail(make.unique(c(colnames(conn), "__sweep_stats__"), sep = "_"), 1L)
     df <- setNames(data.frame(levels, STATS), c(key, stats))
 
-    conn <- left_join(conn, df, by = key, copy = TRUE)
+    joined <- left_join(conn, df, by = key, copy = TRUE)
 
-    datacols <- endoapply(x@datacols, function(y) call(FUN, call("(", y), as.name(stats)))
-    replaceSlots(x, conn = conn, datacols = datacols, check = FALSE)
+    bad <- .sweepBadSlots(FUN, STATS)
+    if (!any(bad)) {
+        datacols <- endoapply(x@datacols, function(y) call(FUN, call("(", y), as.name(stats)))
+        return(replaceSlots(x, conn = joined, datacols = datacols, check = FALSE))
+    }
+
+    value <- names(x@datacols)
+    keycols <- names(x@keycols)
+    swept <- mutate(joined, !!!setNames(
+        list(call(FUN, call("(", x@datacols[[1L]]), as.name(stats))), value))
+    swept <- select(swept, all_of(c(keycols, value)))
+    implicit <- .sweepImplicitCells(x, MARGIN, conn, df, bad, FUN, key, stats, value)
+    datacols <- as.expression(setNames(list(as.name(value)), value))
+    replaceSlots(x, conn = union_all(swept, implicit), datacols = datacols, check = FALSE)
 })

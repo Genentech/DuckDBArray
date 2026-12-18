@@ -8,6 +8,7 @@
 \alias{Ops,DuckDBArray,missing-method}
 \alias{!,DuckDBArray-method}
 \alias{Math,DuckDBArray-method}
+\alias{log,DuckDBArray-method}
 \alias{is.finite,DuckDBArray-method}
 \alias{is.infinite,DuckDBArray-method}
 \alias{is.nan,DuckDBArray-method}
@@ -72,6 +73,14 @@ In the code snippets below, \code{x} is a DuckDBArray object:
         of dimension \code{MARGIN}}
       \item{\code{FUN}}{function to be used to carry out the sweep}
     }
+    The result is what base R gives on the dense array: where a zero that is
+    not stored does not stay zero (\code{0 * Inf}, \code{0 * NA}, \code{0 / 0}), the
+    cells that are not stored are written, up to
+    \code{options(DuckDBArray.implicit_zero_limit)}. See
+    \link{DuckDBMatrix-utils}.
+  }
+  \item{\code{log(x, base)}:}{
+    The logarithm to the given \code{base}.
   }
 }
 }

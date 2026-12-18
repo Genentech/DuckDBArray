@@ -24,8 +24,40 @@
 #'   }
 #' }
 #'
+#' @section Missing and non-finite values:
+#' A cell that is not stored is a zero, and every operation gives what base R gives on
+#' the dense matrix \code{as.matrix(x)}, as \pkg{SparseArray} and \code{DelayedMatrix} do.
+#' That includes \code{0 * NA}, which is \code{NA}, and \code{0 * NaN}, \code{0 * Inf}
+#' and \code{0 / 0}, which are \code{NaN}: a product with a vector that has such a value,
+#' \code{crossprod()} and \code{tcrossprod()} of a matrix that stores one, and
+#' \code{sweep()} with a \code{STATS} that has one (or a zero, for \code{"/"},
+#' \code{"\%/\%"} and \code{"\%\%"}) give \code{NA} or \code{NaN} for the cells that
+#' are not stored. When \code{NA} and \code{NaN} reach the same cell the result is
+#' \code{NA}, which base R leaves to the platform. A call whose operand is finite is
+#' computed as before. The result of a call that has to write cells that are not stored
+#' is limited by \code{DuckDBArray.implicit_zero_limit} (see Options), with the error
+#' class \code{duckdbarray_implicit_zero_too_large}. The check runs when the call is
+#' made; R wraps an error raised while an argument of an S4 generic is evaluated, so
+#' write \code{y <- crossprod(x)} and then \code{as.matrix(y)} to catch the class.
+#' Dividing by an infinite number with \code{\%/\%} gives \code{0} where base R gives
+#' \code{-1} for a negative divisor.
+#'
+#' After \code{x * Inf}, \code{x * NA} or \code{x + Inf} the cells that are not stored
+#' are \code{Inf}, \code{NA} or \code{NaN}, and the statistics of the rows and columns
+#' (\code{rowSums()}, \code{colMeans()}, \code{rowMins()}, \code{rowVars()}, and the
+#' others) stop with the error class \code{duckdbarray_nonfinite_fill}; use
+#' \code{as.matrix()} on a subset.
+#'
 #' @section Options:
 #' \describe{
+#'   \item{\code{DuckDBArray.implicit_zero_limit}:}{
+#'     A single number, by default the limit on the values that can be collected into
+#'     R (see \code{DuckDBDataFrame.max_values} below). The most cells that
+#'     \code{sweep()}, \code{crossprod()} or \code{tcrossprod()} may write for cells that
+#'     are not stored when they meet a value that is not finite or a zero divisor. A call
+#'     over the limit stops with an error of class
+#'     \code{duckdbarray_implicit_zero_too_large} before it runs.
+#'   }
 #'   \item{\code{DuckDBArray.gram_pair_limit}:}{
 #'     A single number, default \code{5e8}. \code{crossprod(x)} and
 #'     \code{tcrossprod(x)} of a DuckDBMatrix join the matrix with itself, which
@@ -151,6 +183,81 @@ NULL
             analyze = FALSE, in_transaction = FALSE)
 }
 
+#' @importFrom DuckDBDataFrame maxValues
+.implicitZeroLimit <- function() {
+    limit <- getOption("DuckDBArray.implicit_zero_limit")
+    if (is.null(limit)) {
+        return(maxValues())
+    }
+    if (!is.numeric(limit) || length(limit) != 1L || is.na(limit) || limit < 0) {
+        stop("option 'DuckDBArray.implicit_zero_limit' must be a single non-negative number",
+             call. = FALSE)
+    }
+    limit
+}
+
+.checkImplicitZeroSize <- function(n_cells, what) {
+    limit <- .implicitZeroLimit()
+    n_cells <- as.numeric(n_cells)
+    if (n_cells > limit) {
+        stop(structure(
+            class = c("duckdbarray_implicit_zero_too_large", "duckdbarray_too_large",
+                      "duckdbdataframe_too_large", "duckdbdataframe_error",
+                      "error", "condition"),
+            list(message = sprintf(
+                paste0("%s meets values that are not finite, or a zero divisor, and the result ",
+                       "has to hold up to %s cells that the array does not store, over the ",
+                       "limit of %s. Remove or replace those values, subset the array, or ",
+                       "raise the limit with options(DuckDBArray.implicit_zero_limit = ...)."),
+                what,
+                format(n_cells, big.mark = ",", scientific = FALSE),
+                format(limit, big.mark = ",", scientific = FALSE)),
+                call = NULL)))
+    }
+    invisible(n_cells)
+}
+
+.zeroTimesClass <- function(y) {
+    na <- is.na(y) & !is.nan(y)
+    bad <- is.nan(y) | is.infinite(y)
+    list(na = na, bad = bad, any = any(na | bad))
+}
+
+.copyTempFrame <- function(conn, df) {
+    copy_to(remote_con(conn), df, name = .duckdb_matmult_tmp_counter(),
+            temporary = TRUE, overwrite = TRUE,
+            analyze = FALSE, in_transaction = FALSE)
+}
+
+.applyImplicitZeroCorrection <- function(agg, group_key, group_keycol,
+                                         datacol_name, n_na, n_bad, const_name) {
+    rows <- as.data.frame(setNames(list(unname(group_keycol)), group_key),
+                          stringsAsFactors = FALSE)
+    row_tbl <- .copyTempFrame(agg, rows)
+    con <- remote_con(agg)
+    qv <- as.character(dbQuoteIdentifier(con, datacol_name))
+    qna <- as.character(dbQuoteIdentifier(con, "__hit_na"))
+    qbad <- as.character(dbQuoteIdentifier(con, "__hit_bad"))
+    case_sql <- paste0(
+        "CASE WHEN ", qna, " IS NULL THEN ",
+            "CASE WHEN ", n_na, " > 0 THEN NULL ",
+                 "WHEN ", n_bad, " > 0 THEN CAST('NaN' AS DOUBLE) ELSE 0 END ",
+        "WHEN ", qna, " < ", n_na, " THEN NULL ",
+        "WHEN ", qbad, " < ", n_bad, " THEN ",
+            "CASE WHEN ", qv, " IS NULL THEN NULL ELSE CAST('NaN' AS DOUBLE) END ",
+        "ELSE ", qv, " END")
+    keep_sql <- paste0("(", qv, " IS NULL OR isnan(", qv, ") OR ", qv, " <> 0)")
+    corrected <- row_tbl |>
+        left_join(agg, by = group_key) |>
+        mutate(!!!setNames(list(dplyr::sql(case_sql), 1L), c(datacol_name, const_name))) |>
+        filter(dplyr::sql(keep_sql))
+    select(corrected, all_of(c(group_key, datacol_name, const_name)))
+}
+
+.poisonHits <- function(flag) {
+    call("sum", call("as.integer", call("==", as.name("__poison"), flag)), na.rm = TRUE)
+}
+
 .get_matrix_keycols <- function(table) {
     keycols <- table@keycols
     lens <- lengths(keycols)
@@ -189,19 +296,38 @@ NULL
         stop("non-conformable arguments: ncol(x) = ", length(col_keycol),
              ", length(y) = ", length(y))
     }
-    y_df <- data.frame(col_idx = col_keycol, y_value = as.numeric(y),
+    y_num <- as.numeric(y)
+    cls <- .zeroTimesClass(y_num)
+    y_df <- data.frame(col_idx = unname(col_keycol), y_value = y_num,
                        stringsAsFactors = FALSE)
     names(y_df)[1L] <- col_key
     conn <- tblconn(table, select = FALSE)
-    y_tbl <- .duckdb_matmult_copy(conn, y_df)
     product_expr <- call("*", .asDouble(call("(", datacol)), as.name("y_value"))
     sum_expr <- .sumProduct(product_expr)
-    aggr <- setNames(list(sum_expr), datacol_name)
-    result_conn <- conn |>
-        left_join(y_tbl, by = col_key) |>
-        group_by(!!as.name(row_key)) |>
-        summarize(!!!aggr, .groups = "drop") |>
-        mutate(`__col__` = 1L)
+    if (!cls$any) {
+        y_tbl <- .duckdb_matmult_copy(conn, y_df)
+        aggr <- setNames(list(sum_expr), datacol_name)
+        result_conn <- conn |>
+            left_join(y_tbl, by = col_key) |>
+            group_by(!!as.name(row_key)) |>
+            summarize(!!!aggr, .groups = "drop") |>
+            mutate(`__col__` = 1L)
+    } else {
+        poison <- rep.int(0L, length(y_num))
+        poison[cls$na] <- 1L
+        poison[cls$bad] <- 2L
+        y_df[["__poison"]] <- poison
+        y_tbl <- .copyTempFrame(conn, y_df)
+        aggr <- setNames(list(sum_expr, .poisonHits(1L), .poisonHits(2L)),
+                         c(datacol_name, "__hit_na", "__hit_bad"))
+        agg <- conn |>
+            left_join(y_tbl, by = col_key) |>
+            group_by(!!as.name(row_key)) |>
+            summarize(!!!aggr, .groups = "drop")
+        result_conn <- .applyImplicitZeroCorrection(
+            agg, row_key, row_keycol, datacol_name,
+            sum(cls$na), sum(cls$bad), "__col__")
+    }
     # Build keycols for result matrix (n x 1)
     rn <- names(row_keycol)
     result_keycols <- setNames(
@@ -239,19 +365,38 @@ NULL
         stop("non-conformable arguments: length(y) = ", length(y),
              ", nrow(x) = ", length(row_keycol))
     }
-    y_df <- data.frame(row_idx = row_keycol, y_value = as.numeric(y),
+    y_num <- as.numeric(y)
+    cls <- .zeroTimesClass(y_num)
+    y_df <- data.frame(row_idx = unname(row_keycol), y_value = y_num,
                        stringsAsFactors = FALSE)
     names(y_df)[1L] <- row_key
     conn <- tblconn(table, select = FALSE)
-    y_tbl <- .duckdb_matmult_copy(conn, y_df)
     product_expr <- call("*", as.name("y_value"), .asDouble(call("(", datacol)))
     sum_expr <- .sumProduct(product_expr)
-    aggr <- setNames(list(sum_expr), datacol_name)
-    result_conn <- conn |>
-        left_join(y_tbl, by = row_key) |>
-        group_by(!!as.name(col_key)) |>
-        summarize(!!!aggr, .groups = "drop") |>
-        mutate(`__row__` = 1L)
+    if (!cls$any) {
+        y_tbl <- .duckdb_matmult_copy(conn, y_df)
+        aggr <- setNames(list(sum_expr), datacol_name)
+        result_conn <- conn |>
+            left_join(y_tbl, by = row_key) |>
+            group_by(!!as.name(col_key)) |>
+            summarize(!!!aggr, .groups = "drop") |>
+            mutate(`__row__` = 1L)
+    } else {
+        poison <- rep.int(0L, length(y_num))
+        poison[cls$na] <- 1L
+        poison[cls$bad] <- 2L
+        y_df[["__poison"]] <- poison
+        y_tbl <- .copyTempFrame(conn, y_df)
+        aggr <- setNames(list(sum_expr, .poisonHits(1L), .poisonHits(2L)),
+                         c(datacol_name, "__hit_na", "__hit_bad"))
+        agg <- conn |>
+            left_join(y_tbl, by = row_key) |>
+            group_by(!!as.name(col_key)) |>
+            summarize(!!!aggr, .groups = "drop")
+        result_conn <- .applyImplicitZeroCorrection(
+            agg, col_key, col_keycol, datacol_name,
+            sum(cls$na), sum(cls$bad), "__row__")
+    }
     # Build keycols for result matrix (1 x m)
     cn <- names(col_keycol)
     result_keycols <- setNames(
@@ -306,6 +451,65 @@ NULL
                            "SELECT %s AS %s, %s AS %s, %s FROM __gram_upper WHERE %s <> %s"),
                     sql_render(upper), qa, qb, qv, qb, qa, qa, qb, qv, qa, qb)
     tbl(con, dplyr::sql(text))
+}
+
+.gramNonfiniteCount <- function(src, datacol_name, is_double) {
+    quoted <- as.character(dbQuoteIdentifier(remote_con(src), datacol_name))
+    proj <- if (is_double) paste0(quoted, " + 0 * random()") else quoted
+    where <- if (is_double) "isnan(v) OR isinf(v) OR v IS NULL" else "v IS NULL"
+    sql <- paste0("SELECT count(*) AS n FROM (SELECT ", proj, " AS v FROM (",
+                  sql_render(src), ") AS __s) AS __t WHERE ", where)
+    as.numeric(dbGetQuery(remote_con(src), sql)$n)
+}
+
+.correctGramImplicitZeros <- function(gram, src, group_key, free_key, free_keycol,
+                                      a_name, b_name, datacol_name, is_double) {
+    con <- remote_con(src)
+    q <- function(name) as.character(dbQuoteIdentifier(con, name))
+    qg <- q(group_key)
+    qf <- q(free_key)
+    qv <- q(datacol_name)
+    qa <- q(a_name)
+    qb <- q(b_name)
+    where <- if (is_double) "isnan(__v) OR isinf(__v) OR __v IS NULL" else "__v IS NULL"
+    keys <- as.data.frame(setNames(list(unname(free_keycol)), free_key),
+                          stringsAsFactors = FALSE)
+    key_sql <- sql_render(.copyTempFrame(src, keys))
+    proj <- if (is_double) paste0(qv, " + 0 * random()") else qv
+    contam_sql <- paste0(
+        "WITH __src AS MATERIALIZED (SELECT ", qg, " AS __g, ", qf, " AS __f, ", proj, " AS __v, ",
+        "row_number() OVER () AS __n FROM (", sql_render(src), ") AS __raw), ",
+        "__poison AS (SELECT __g, __f AS __a, __v FROM __src WHERE ", where, "), ",
+        "__stored AS (SELECT __g, __f FROM __src), ",
+        "__dir AS (SELECT p.__a AS __a, c.", qf, " AS __b, bool_or(p.__v IS NULL) AS __has_na ",
+        "FROM __poison p CROSS JOIN (", key_sql, ") c ",
+        "LEFT JOIN __stored s ON s.__g = p.__g AND s.__f = c.", qf, " ",
+        "WHERE s.__f IS NULL GROUP BY p.__a, c.", qf, ") ",
+        "SELECT __a AS ", qa, ", __b AS ", qb, ", bool_or(__has_na) AS __has_na FROM (",
+        "SELECT __a, __b, __has_na FROM __dir ",
+        "UNION ALL SELECT __b, __a, __has_na FROM __dir) __u GROUP BY __a, __b")
+    paste0(
+        "SELECT COALESCE(__g.", qa, ", __c.", qa, ") AS ", qa, ", ",
+        "COALESCE(__g.", qb, ", __c.", qb, ") AS ", qb, ", ",
+        "CASE WHEN __c.__has_na THEN NULL ",
+        "WHEN __c.__has_na IS FALSE AND __g.", qv, " IS NULL AND __g.", qa, " IS NOT NULL THEN NULL ",
+        "WHEN __c.__has_na IS FALSE THEN CAST('NaN' AS DOUBLE) ",
+        "ELSE __g.", qv, " END AS ", qv, " ",
+        "FROM (", sql_render(gram), ") AS __g FULL OUTER JOIN (", contam_sql, ") AS __c ",
+        "ON __g.", qa, " = __c.", qa, " AND __g.", qb, " = __c.", qb)
+}
+
+.finishGram <- function(gram, src, table, group_key, free_key, free_keycol,
+                        a_name, b_name, datacol_name) {
+    is_double <- identical(coltypes(table)[[datacol_name]], "double")
+    n_bad <- .gramNonfiniteCount(src, datacol_name, is_double)
+    if (n_bad == 0) {
+        return(gram)
+    }
+    .checkImplicitZeroSize(2 * n_bad * length(free_keycol), "crossprod() or tcrossprod()")
+    text <- .correctGramImplicitZeros(gram, src, group_key, free_key, free_keycol,
+                                      a_name, b_name, datacol_name, is_double)
+    tbl(remote_con(src), dplyr::sql(text))
 }
 
 # Rough ceiling on the intermediate a Gram (cross-product) self-join builds,
@@ -369,7 +573,9 @@ NULL
     conn <- tblconn(table)
     a_row <- paste0(row_key, "_a")
     b_row <- paste0(row_key, "_b")
-    result_conn <- .gramSelfJoin(conn, col_key, row_key, a_row, b_row, datacol_name)
+    result_conn <- .finishGram(
+        .gramSelfJoin(conn, col_key, row_key, a_row, b_row, datacol_name),
+        conn, table, col_key, row_key, row_keycol, a_row, b_row, datacol_name)
     # Build keycols for the result matrix (n x n where n = nrow(x))
     rn <- names(row_keycol)
     result_keycols <- setNames(
@@ -410,7 +616,9 @@ NULL
     conn <- tblconn(table)
     a_col <- paste0(col_key, "_a")
     b_col <- paste0(col_key, "_b")
-    result_conn <- .gramSelfJoin(conn, row_key, col_key, a_col, b_col, datacol_name)
+    result_conn <- .finishGram(
+        .gramSelfJoin(conn, row_key, col_key, a_col, b_col, datacol_name),
+        conn, table, row_key, col_key, col_keycol, a_col, b_col, datacol_name)
     # Build keycols for the result matrix (n x n where n = ncol(x))
     cn <- names(col_keycol)
     result_keycols <- setNames(

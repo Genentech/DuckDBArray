@@ -62,11 +62,13 @@ deviance). `DuckDBArray()` handles arrays of any dimension; a `DuckDBMatrix` is 
 
 ## Performance
 
-On the 10x Genomics 1.3M brain-cell dataset (200,000-cell subset, 16 cores), DuckDB
-**matches or beats an in-memory `dgCMatrix` while staying on disk** — e.g. `rowVars`
-in ~1 s (vs ~114 s for `HDF5Array` at its best-effort 8-worker configuration), and
-`rowDeviances` about **20× faster than the in-memory** sparse matrix by computing the
-deviance directly in SQL. Just as important, DuckDB reaches this by **autotuning its
+On the 10x Genomics 1.3M brain-cell dataset (200,000-cell subset, 20 cores), DuckDB
+**matches or beats an in-memory `dgCMatrix` at the full core budget while staying on
+disk**: `rowVars` takes ~1 s (vs ~130 s for `HDF5Array` with a `SnowParam` worker per
+core), and `rowDeviances` is more than **30x faster than the in-memory** sparse matrix
+by computing the deviance directly in SQL. The in-memory baseline is single-threaded:
+held to one core, DuckDB is slower than in-memory on `colSums` and `rowVars`, though
+still well ahead of `HDF5Array` and `TileDBArray`. Just as important, DuckDB reaches this by **autotuning its
 own parallelism**, whereas the other on-disk backends need manual finesse
 (`SnowParam` workers, per-worker contexts, thread budgeting, block-size tuning) and
 still scale unevenly.
