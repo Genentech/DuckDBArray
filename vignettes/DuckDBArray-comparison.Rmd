@@ -4,7 +4,7 @@ author:
 - name: Patrick Aboyoun
   email: aboyounp@gene.com
   affiliation: Genentech, Inc.
-date: "Compiled: `r BiocStyle::doc_date()`; Modified: 6 July 2026"
+date: "Compiled: `r BiocStyle::doc_date()`; Modified: 16 December 2026"
 package: DuckDBArray
 vignette: >
   %\VignetteIndexEntry{2. Benchmarking DuckDBArray}
@@ -52,9 +52,11 @@ a bundled results file, so this vignette builds quickly. The
 can see the mechanics end to end.
 
 The short version: for the columnar aggregations that dominate single-cell QC and
-feature selection, **DuckDB matches an in-memory sparse matrix while staying on
-disk, and clearly beats the other disk-backed backends**, without block-size
-tuning.
+feature selection, **at the full core budget DuckDB matches or beats an in-memory
+sparse matrix (which is single-threaded) while staying on disk, and in both regimes
+clearly beats the other disk-backed backends**, without block-size tuning. Held to
+one core, DuckDB is slower than the in-memory matrix on the simplest statistics
+(`colSums`, `rowVars`) and still ahead on `rowDeviances` and `rowNnzs`.
 
 # What DuckDBArray optimizes
 
@@ -181,16 +183,23 @@ if (is.null(res)) {
 - **DuckDB's real advantage is zero configuration.** It reaches its performance by
   autotuning; matching it with the disk-backed backends takes `SnowParam` workers,
   per-worker contexts, thread budgeting, file-lock flags, and block-size tuning.
-- **Basic statistics match in-memory, on disk.** For `colSums` and `rowVars`,
-  DuckDB is on par with an in-memory `dgCMatrix` while never loading the matrix.
-- **Feature selection can beat in-memory.** `rowDeviances` computes its aggregation
-  entirely in SQL, avoiding the intermediate objects the `dgCMatrix` path builds.
-- **Parallelism helps the disk backends unevenly.** With 8 `SnowParam` workers,
-  `r Biocpkg("TileDBArray")` speeds up well (`rowVars` ~5x, `rowDeviances` ~4x);
-  `r Biocpkg("HDF5Array")`'s gains are smaller and operation-dependent (~7x on
-  `rowNnzs`, ~2x on `rowDeviances`, but essentially none on `rowVars`), reflecting
-  contention on its single file. DuckDB shows no such unevenness, it scales
-  ~11--13x across every operation, automatically. Compare the two regime tables.
+- **Basic statistics match in-memory, on disk, at the full core budget.** For
+  `colSums` and `rowVars`, DuckDB using all cores is on par with the
+  single-threaded in-memory `dgCMatrix` while never loading the matrix. The
+  single-core table shows what that rests on: with one thread DuckDB is roughly 14
+  and 7 times slower than the in-memory matrix on these two, so the match comes
+  from DuckDB's parallel scan, not from a faster scan per core.
+- **Feature selection can beat in-memory.** `rowDeviances` and `rowNnzs` compute
+  their aggregations entirely in SQL, avoiding the intermediate objects the
+  `dgCMatrix` path builds. DuckDB is ahead on one core (about 2x and 1.3x) and far
+  ahead with all cores (tens of times).
+- **Parallelism helps the disk backends unevenly.** With `SnowParam` workers (see
+  the configuration note under the tables), `r Biocpkg("TileDBArray")` speeds up
+  well on `rowVars` and `rowDeviances` (~5x each) but little on `colSums` (~1.4x);
+  `r Biocpkg("HDF5Array")`'s gains are smaller and operation-dependent (~8x on
+  `rowNnzs`, ~2x on `rowDeviances`, ~1.2x on `colSums`, and none on `rowVars`),
+  reflecting contention on its single file. DuckDB shows no such stall, it scales
+  ~11--20x across every operation, automatically. Compare the two regime tables.
 
 # Backend comparison
 

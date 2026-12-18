@@ -40,9 +40,43 @@ is an ordinary matrix or vector:
 }
 }
 
+\section{Missing and non-finite values}{
+
+A cell that is not stored is a zero, and every operation gives what base R gives on
+the dense matrix \code{as.matrix(x)}, as \pkg{SparseArray} and \code{DelayedMatrix} do.
+That includes \code{0 * NA}, which is \code{NA}, and \code{0 * NaN}, \code{0 * Inf}
+and \code{0 / 0}, which are \code{NaN}: a product with a vector that has such a value,
+\code{crossprod()} and \code{tcrossprod()} of a matrix that stores one, and
+\code{sweep()} with a \code{STATS} that has one (or a zero, for \code{"/"},
+\code{"\%/\%"} and \code{"\%\%"}) give \code{NA} or \code{NaN} for the cells that
+are not stored. When \code{NA} and \code{NaN} reach the same cell the result is
+\code{NA}, which base R leaves to the platform. A call whose operand is finite is
+computed as before. The result of a call that has to write cells that are not stored
+is limited by \code{DuckDBArray.implicit_zero_limit} (see Options), with the error
+class \code{duckdbarray_implicit_zero_too_large}. The check runs when the call is
+made; R wraps an error raised while an argument of an S4 generic is evaluated, so
+write \code{y <- crossprod(x)} and then \code{as.matrix(y)} to catch the class.
+Dividing by an infinite number with \code{\%/\%} gives \code{0} where base R gives
+\code{-1} for a negative divisor.
+
+After \code{x * Inf}, \code{x * NA} or \code{x + Inf} the cells that are not stored
+are \code{Inf}, \code{NA} or \code{NaN}, and the statistics of the rows and columns
+(\code{rowSums()}, \code{colMeans()}, \code{rowMins()}, \code{rowVars()}, and the
+others) stop with the error class \code{duckdbarray_nonfinite_fill}; use
+\code{as.matrix()} on a subset.
+}
+
 \section{Options}{
 
 \describe{
+  \item{\code{DuckDBArray.implicit_zero_limit}:}{
+    A single number, by default the limit on the values that can be collected into
+    R (see \code{DuckDBDataFrame.max_values} below). The most cells that
+    \code{sweep()}, \code{crossprod()} or \code{tcrossprod()} may write for cells that
+    are not stored when they meet a value that is not finite or a zero divisor. A call
+    over the limit stops with an error of class
+    \code{duckdbarray_implicit_zero_too_large} before it runs.
+  }
   \item{\code{DuckDBArray.gram_pair_limit}:}{
     A single number, default \code{5e8}. \code{crossprod(x)} and
     \code{tcrossprod(x)} of a DuckDBMatrix join the matrix with itself, which

@@ -1,3 +1,35 @@
+# DuckDBArray 1.0.10
+
+## Bug fixes
+
+- A cell that is not stored is a zero, and an operation that meets a missing or non-finite
+  value now gives what base R gives on the dense matrix: `0 * NA` is `NA`, and `0 * NaN`,
+  `0 * Inf` and `0 / 0` are `NaN`. `x %*% y` and `y %*% x` with a `y` that has such a value,
+  `crossprod()` and `tcrossprod()` of a matrix that stores one, and `crossprod(x, y)` and
+  `crossprod(y, x)` left the cells that are not stored out, so `x %*% c(1, Inf)` was `1 Inf`
+  where base R gives `NaN Inf` (issue 5; the correction for the products is based on the one
+  proposed in pull request 6). A call with a finite operand is computed as before. When `NA`
+  and `NaN` reach the same cell the result is `NA`, which base R leaves to the platform.
+- `sweep()` left the cells that are not stored at zero where `0 FUN s` is not zero: for
+  `"*"` with a `STATS` that is `NA`, `NaN` or infinite, and for `"/"`, `"%/%"` and `"%%"`
+  with a `STATS` that is `NA`, `NaN` or zero (`sweep(x, 2, c(2, 0, 3), "/")` gave `0` for a
+  column with a zero size factor, where base R gives `NaN`). Those cells are written now.
+- `rowVars()`, `colVars()`, `rowSds()` and `colSds()` of a row or column that stores a single
+  `Inf` or `-Inf` were `Inf` and are `NaN`, as in base R.
+- `log(x, base)` used the natural logarithm for every `base`.
+- The statistics of the rows and columns of an array whose cells that are not stored are not
+  finite (the result of `x * Inf`, `x * NA` or `x + Inf`) stop with an error of class
+  `duckdbarray_nonfinite_fill`. `rowSums()` and `colSums()` failed with an unclear message, and
+  `rowMins()`, `colMaxs()`, `rowVars()` and others returned wrong numbers.
+
+## New
+
+- The option `DuckDBArray.implicit_zero_limit` (by default the limit on the values that can be
+  collected into R) is the most cells that `sweep()`, `crossprod()` or `tcrossprod()` may write
+  for cells that are not stored when they meet a value that is not finite or a zero divisor. A
+  call over it stops before it runs, with an error of class
+  `duckdbarray_implicit_zero_too_large`, a kind of `duckdbarray_too_large`.
+
 # DuckDBArray 1.0.9
 
 ## Bug fixes

@@ -44,6 +44,7 @@ exportMethods(is.infinite)
 exportMethods(is.nan)
 exportMethods(is_nonzero)
 exportMethods(is_sparse)
+exportMethods(log)
 exportMethods(matrixClass)
 exportMethods(nzcount)
 exportMethods(nzvals)
@@ -212,9 +213,11 @@ importFrom(dbplyr,
 importFrom(dplyr,
   across,
   all_of,
+  anti_join,
   arrange,
   collect,
   copy_to,
+  cross_join,
   distinct,
   filter,
   group_by,
@@ -225,6 +228,7 @@ importFrom(dplyr,
   pull,
   select,
   summarize,
-  tbl
+  tbl,
+  union_all
 )
 importFrom(stats,setNames)

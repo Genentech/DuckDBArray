@@ -111,6 +111,10 @@ In the code snippets below, \code{x} is a DuckDBTable object:
         of dimension \code{MARGIN}}
       \item{\code{FUN}}{function to be used to carry out the sweep}
     }
+    The result is what base R gives on the dense array. Where an element that
+    is not stored (a zero) does not stay zero, as for \code{0 * Inf},
+    \code{0 * NA} and \code{0 / 0}, the elements that are not stored in those
+    slices are written, up to \code{options(DuckDBArray.implicit_zero_limit)}.
   }
 }
 }

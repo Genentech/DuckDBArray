@@ -50,6 +50,14 @@
 #'         of dimension \code{MARGIN}}
 #'       \item{\code{FUN}}{function to be used to carry out the sweep}
 #'     }
+#'     The result is what base R gives on the dense array: where a zero that is
+#'     not stored does not stay zero (\code{0 * Inf}, \code{0 * NA}, \code{0 / 0}), the
+#'     cells that are not stored are written, up to
+#'     \code{options(DuckDBArray.implicit_zero_limit)}. See
+#'     \link{DuckDBMatrix-utils}.
+#'   }
+#'   \item{\code{log(x, base)}:}{
+#'     The logarithm to the given \code{base}.
 #'   }
 #' }
 #'
@@ -82,6 +90,7 @@
 #' @aliases Ops,DuckDBArray,missing-method
 #' @aliases !,DuckDBArray-method
 #' @aliases Math,DuckDBArray-method
+#' @aliases log,DuckDBArray-method
 #'
 #' @aliases is.finite,DuckDBArray-method
 #' @aliases is.infinite,DuckDBArray-method
@@ -161,6 +170,23 @@ setMethod("!", "DuckDBArray", function(x) {
 #' @export
 setMethod("Math", "DuckDBArray", function(x) {
     replaceSlots(x, seed = callGeneric(x@seed), check = FALSE)
+})
+
+#' @export
+setMethod("log", "DuckDBArray", function(x, base = exp(1)) {
+    if (missing(base)) {
+        return(replaceSlots(x, seed = log(x@seed), check = FALSE))
+    }
+    if (length(base) != 1L || !(is.numeric(base) || is.na(base))) {
+        stop("'base' must be a single number")
+    }
+    if (isTRUE(base == 2)) {
+        log2(x)
+    } else if (isTRUE(base == 10)) {
+        log10(x)
+    } else {
+        log(x) / log(base)
+    }
 })
 
 ### - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
