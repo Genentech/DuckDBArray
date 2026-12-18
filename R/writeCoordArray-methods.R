@@ -474,6 +474,9 @@ function(x,
 
     dimnames(x) <- lapply(dim(x), function(d) as.character(seq_len(d)))
 
+    claim <- .claimCoordPath(path, append)
+    done <- FALSE
+    on.exit(if (!done) .abandonCoordPath(claim), add = TRUE)
     if (length(grid) == 1L) {
         .writeCoordArray(x, path = path, indexcols = indexcols,
                          datacol = datacol, schema = schema,
@@ -495,6 +498,8 @@ function(x,
                    BPPARAM = BPPARAM,
                    verbose = NA)
     }
+    done <- TRUE
+    .releaseCoordPath(claim)
 
     invisible(NULL)
 })
@@ -574,11 +579,14 @@ function(x,
         .checkValueCast(conn, tbl, datacol, valuetype)
     }
 
+    if (length(grid) == 1L && append) {
+        stop("'append = TRUE' requires hive-partitioned output ",
+             "(length(grid) > 1L)")
+    }
+    claim <- .claimCoordPath(path, append)
+    done <- FALSE
+    on.exit(if (!done) .abandonCoordPath(claim), add = TRUE)
     if (length(grid) == 1L) {
-        if (append) {
-            stop("'append = TRUE' requires hive-partitioned output ",
-                 "(length(grid) > 1L)")
-        }
         .writeDuckDBArraySingle(x,
                                 path = path,
                                 indexcols = indexcols,
@@ -603,6 +611,8 @@ function(x,
                                                     cluster_by = cluster_by,
                                                     ...)
     }
+    done <- TRUE
+    .releaseCoordPath(claim)
 
     invisible(NULL)
 })

@@ -193,13 +193,9 @@ function(coords_df, path, indexcols, datacol, schema, ...)
                  min_rows_per_group = 491520L,
                  write_statistics = TRUE, ...)
     if (!"existing_data_behavior" %in% names(args)) {
-        args$existing_data_behavior <- "error"
+        args$existing_data_behavior <-
+            if (file.exists(file.path(path, .COORD_MARKER))) "overwrite" else "error"
     }
-    # Without this arrow splits the rows into row groups in the order that its
-    # threads finish them, so two writes of the same array give different files,
-    # the row groups overlap on both keys and nothing is skipped when the file is
-    # read. In the order of the rows, the row groups are the sizes that are asked
-    # for and they cover separate ranges of the sort key.
     if (!"preserve_order" %in% names(args) &&
         "preserve_order" %in% names(formals(write_dataset))) {
         args$preserve_order <- TRUE

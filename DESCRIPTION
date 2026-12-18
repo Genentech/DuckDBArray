@@ -1,6 +1,6 @@
 Package: DuckDBArray
-Version: 1.1.10
-Date: 2026-12-17
+Version: 1.1.11
+Date: 2026-12-18
 Title: DuckDB-Backed DelayedArray Implementation
 Description:
     Provides DuckDB-backed implementations of DelayedArray and DelayedMatrix
@@ -74,6 +74,7 @@ Collate:
     'scanKeycols.R'
     'writeCoordArray-duckdb.R'
     'writeCoordArray-generic.R'
+    'writeCoordArray-marker.R'
     'writeCoordArray-methods.R'
     'writeCoordArray-types.R'
 Config/roxygen2/version: 8.1.2
