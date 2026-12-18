@@ -384,6 +384,9 @@ function(x, path, indexcols, datacol, grid, grid_suffix, idxtypes, arrowtype,
     )
 
     # Execute single COPY TO - DuckDB handles all partitioning internally
+    if (!append && file.exists(file.path(path, .COORD_MARKER))) {
+        sql <- .copyIntoMarkedDir(sql)
+    }
     dbExecute(conn, sql)
 
     if (!append && !length(parquetPartFiles(path))) {

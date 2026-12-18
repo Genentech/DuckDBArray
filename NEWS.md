@@ -1,3 +1,19 @@
+# DuckDBArray 1.0.11
+
+## Bug fixes
+
+- A write of an array with `writeCoordArray()` marks its directory in progress, `_INCOMPLETE`,
+  from before the first file is written until the write returns. A write that fails or is
+  killed leaves the marker, so a reader refuses the directory, as it does for a streamed
+  resource, where before a killed write of a grid left some of its cells and no sign that the
+  others were missing. A directory that already holds files is refused with a message that
+  says so, instead of the error of the engine that happened to write first, and an append is
+  refused into a directory that carries the marker, since the write before it did not finish.
+  A new or empty directory is taken as before. A path on a remote store is not marked.
+- A test of the margin statistics (`rowSums()` and the others) no longer assumes which of `NA`
+  and `NaN` base R returns for a margin that holds both: R does not guarantee it, and the
+  check of release 1.0.9 failed in this test on Linux.
+
 # DuckDBArray 1.0.10
 
 ## Bug fixes

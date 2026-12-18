@@ -237,11 +237,22 @@ test_that("na.rm semantics are preserved by the merged single-pass formula", {
          path = tf)
 }
 
-.expect_same_stat <- function(got, want) {
+# 'mixed' marks the margins that hold both an NA and a NaN. Which of the two base R
+# returns for such a margin depends on the platform (R documents that it is not
+# guaranteed: the order of the operands and the hardware decide it), so there only
+# the fact that the value is missing is compared, and the label is compared elsewhere.
+.expect_same_stat <- function(got, want, mixed = NULL) {
     got <- as.vector(got); want <- as.vector(want)
-    expect_identical(is.nan(got), is.nan(want))
-    expect_identical(is.na(got) & !is.nan(got), is.na(want) & !is.nan(want))
+    if (is.null(mixed)) mixed <- rep(FALSE, length(want))
+    expect_identical(is.na(got), is.na(want))
+    expect_identical(is.nan(got)[!mixed], is.nan(want)[!mixed])
+    expect_identical((is.na(got) & !is.nan(got))[!mixed], (is.na(want) & !is.nan(want))[!mixed])
     expect_equal(got[!is.na(got)], want[!is.na(want)])
+}
+
+.mixed_margins <- function(m, fn) {
+    both <- function(v) any(is.nan(v)) && any(is.na(v) & !is.nan(v))
+    apply(m, if (grepl("^row", fn)) 1L else 2L, both)
 }
 
 test_that("na.rm = TRUE leaves stored NA values out of means and variances", {
@@ -501,6 +512,10 @@ test_that("the NaN guard also holds for a stored NA beside a NaN, and across row
     arrow::write_parquet(df, tf, chunk_size = 3L)
     mat <- as(DuckDBArray(tf, datacol = "value", keycols = dimnames(m)), "DuckDBMatrix")
     for (fn in .margin_fns) {
-        .expect_same_stat(get(fn)(mat), .margin_ref(fn, m, FALSE))
+        .expect_same_stat(get(fn)(mat), .margin_ref(fn, m, FALSE), .mixed_margins(m, fn))
     }
+    # a margin with an NA and a NaN is missing, and one with a NaN and no NA is NaN,
+    # on every platform
+    expect_true(is.na(rowSums(mat)[1L]))
+    expect_true(is.nan(rowSums(mat)[2L]))
 })
