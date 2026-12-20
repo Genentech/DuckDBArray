@@ -55,7 +55,7 @@
 # The write has returned: the directory is whole
 .releaseCoordPath <- function(claim) {
     if (!is.null(claim)) {
-        unlink(claim[["marker"]])
+        unlink(path.expand(claim[["marker"]]), expand = FALSE)
     }
     invisible(NULL)
 }
@@ -69,7 +69,7 @@
     }
     now <- setdiff(list.files(claim[["path"]], all.files = TRUE, recursive = TRUE), .COORD_MARKER)
     if (setequal(now, claim[["before"]])) {
-        unlink(claim[["marker"]])
+        unlink(path.expand(claim[["marker"]]), expand = FALSE)
     }
     invisible(NULL)
 }

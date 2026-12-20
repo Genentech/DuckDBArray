@@ -155,3 +155,19 @@ test_that("a write that fails before it has written a file leaves the directory 
     writeCoordArray(m, p, grid = RegularArrayGrid(dim(m), dim(m)))   # and the write can be made
     expect_equal(.read_back(p), unname(m), ignore_attr = TRUE)
 })
+
+test_that("marker cleanup treats the directory name literally", {
+    root <- tempfile()
+    on.exit(unlink(root, recursive = TRUE))
+    path <- file.path(root, "run[1]")
+    other <- file.path(root, "run1")
+    dir.create(other, recursive = TRUE)
+    file.create(.marker(other))
+
+    for (cleanup in list(.releaseCoordPath, .abandonCoordPath)) {
+        claim <- .claimCoordPath(path)
+        cleanup(claim)
+        expect_false(file.exists(.marker(path)))
+        expect_true(file.exists(.marker(other)))
+    }
+})
